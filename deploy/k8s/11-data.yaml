@@ -1,0 +1,188 @@
+# 消息队列：单节点 KRaft（不需要 ZooKeeper），只存一份消息。
+#
+# 只适合验证和小规模使用：这一个节点坏了，消息就丢了，平台在它恢复之前不能提交和执行任务。
+# 生产环境换成多节点的消息队列服务，并把 ConfigMap 里的 KAFKA_BROKERS 指过去、KAFKA_REPLICATION_FACTOR 设为 3。
+apiVersion: v1
+kind: Service
+metadata:
+  name: codeyard-kafka
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-kafka }
+spec:
+  selector: { app.kubernetes.io/name: codeyard-kafka }
+  # 消息队列启动时要先通过服务名连到自己的控制端口，连上之后才开始对外服务；
+  # 按默认做法，它还没准备好时服务名不指向任何地址，它就连不上自己。这里让它没准备好时也能被找到。
+  publishNotReadyAddresses: true
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: 9092
+    # 节点之间选主和同步用的端口。只有一个节点时它连的也是自己，但要经过服务名，所以这里也要有。
+    - name: controller
+      port: 9093
+      targetPort: 9093
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: codeyard-kafka
+  namespace: codeyard
+spec:
+  serviceName: codeyard-kafka
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-kafka }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-kafka }
+    spec:
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9092
+            - containerPort: 9093
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@codeyard-kafka:9093
+            - name: KAFKA_LISTENERS
+              value: PLAINTEXT://:9092,CONTROLLER://:9093
+            # 客户端按这个名字连接，所以广播出去的地址是集群内的服务名。
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://codeyard-kafka:9092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_NUM_PARTITIONS
+              value: "3"
+            - name: KAFKA_LOG_RETENTION_HOURS
+              value: "168"
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+          resources:
+            requests: { cpu: 200m, memory: 768Mi }
+            limits: { memory: 1536Mi }
+          # 启动检查：消息队列要二三十秒才能启动，启动完成之前不做探活，免得被当成卡死反复重启。
+          startupProbe:
+            tcpSocket: { port: 9092 }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: 9092 }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 9092 }
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: 8Gi } }
+---
+# 数据库：单节点。数据放在存储卷上，重建之后数据还在。
+#
+# 同样只适合验证和小规模使用：生产环境换成带备份和主从切换的数据库服务，
+# 把 ConfigMap 里的 MYSQL_DSN 指过去（并把密码放进 Secret）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: codeyard-mysql
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-mysql }
+spec:
+  selector: { app.kubernetes.io/name: codeyard-mysql }
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: codeyard-mysql-init
+  namespace: codeyard
+type: Opaque
+stringData:
+  # 容器首次启动时执行：建业务库，指定字符集（任务指令里有中文，需要 utf8mb4）。
+  01-databases.sql: |
+    CREATE DATABASE IF NOT EXISTS codeyard DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: codeyard-mysql
+  namespace: codeyard
+spec:
+  serviceName: codeyard-mysql
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-mysql }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-mysql }
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: codeyard-secrets, key: mysql-password } }
+            - name: MYSQL_DATABASE
+              value: codeyard
+          args:
+            - mysqld
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_0900_ai_ci
+          readinessProbe:
+            exec:
+              # mysqladmin ping 在数据库还没准备好时也可能成功，所以再查一次：连不上会返回非 0。
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent && mysql -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" -e 'SELECT 1' --silent"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket: { port: 3306 }
+            periodSeconds: 10
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { memory: 1Gi }
+      volumes:
+        - name: init
+          secret: { secretName: codeyard-mysql-init }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: 10Gi } }

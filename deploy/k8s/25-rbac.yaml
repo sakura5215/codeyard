@@ -1,0 +1,113 @@
+# 权限与隔离。
+#
+# 每个进程用自己的身份（ServiceAccount）运行，只给它工作所需的权限：
+#   codeyard-gateway    接入层：不需要访问集群的权限
+#   codeyard-billing    计费进程：不需要访问集群的权限
+#   codeyard-worker     执行器：在任务 pod 里执行命令、读写文件，创建和删除任务 pod 与存储卷
+#   codeyard-autoscaler 自动扩缩：读取和修改执行器的数量
+# 任务 pod 不属于任何一个身份：它不带任何凭据（pod 定义里关闭了自动挂载凭据）。
+
+# 接入层和计费进程：不需要访问集群的接口，不挂载凭据。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: codeyard-gateway
+  namespace: codeyard
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: codeyard-billing
+  namespace: codeyard
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: codeyard-worker
+  namespace: codeyard
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: codeyard-autoscaler
+  namespace: codeyard
+---
+# 执行器的权限：只在本命名空间内，只对任务 pod、存储卷和拉取仓库用的凭据对象。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: codeyard-worker
+  namespace: codeyard
+rules:
+  - apiGroups: [""]
+    # 执行器要能找到并读取自己创建的任务 pod（按标签选）。权限按资源类型授予，不区分是不是任务 pod；
+    # 它只在带有 codeyard.dev/sandbox=true 标签的 pod 上操作。
+    resources: ["pods"]
+    verbs: ["get", "create", "delete", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    # 在任务 pod 里执行命令、读取输出。执行器要先能读取 pod（上面的 get），再在它里面执行命令（这里的 create）。
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create", "delete", "list"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: codeyard-worker
+  namespace: codeyard
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: codeyard-worker }
+subjects:
+  - kind: ServiceAccount
+    name: codeyard-worker
+    namespace: codeyard
+---
+# 自动扩缩的权限：读取和修改执行器这个 Deployment 的数量（scale 子资源），不能改别的。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: codeyard-autoscaler
+  namespace: codeyard
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: ["codeyard-worker"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: codeyard-autoscaler
+  namespace: codeyard
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: codeyard-autoscaler }
+subjects:
+  - kind: ServiceAccount
+    name: codeyard-autoscaler
+    namespace: codeyard
+---
+# 任务 pod 断网：拒绝带有 codeyard.dev/sandbox=true 标签的 pod 的全部出网流量。
+#
+# 模型给出的命令是在任务 pod 里执行的，它可能访问外网（下载依赖，也可能把代码传出去）。
+# 这里默认全部拒绝。需要让任务访问外网时，在这里增加放行规则。
+#
+# 注意：网络策略要由集群的网络组件来执行。不支持网络策略的集群（kind 默认的网络组件、部分云的默认配置）
+# 不会拦截，任务 pod 实际上能联网。可以用下面的命令确认它是否生效：
+#   kubectl -n codeyard exec deploy/codeyard-worker -- true   （执行器自己能联网）
+#   任务 pod 里访问外网应当失败，见 scripts/deploy-kind.sh 的验证步骤。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: codeyard-sandbox-no-network
+  namespace: codeyard
+spec:
+  podSelector:
+    matchLabels:
+      codeyard.dev/sandbox: "true"
+  policyTypes: ["Egress"]
+  # 没有 rules：全部出网流量都被拒绝。

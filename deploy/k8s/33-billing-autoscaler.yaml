@@ -1,0 +1,113 @@
+# 计费进程：把用量事件写进账本，定期对账。
+#
+# 一个副本。用量事件在消息队列里，进程重启之后从上次读到的位置继续，不会丢，也不会重复入账
+#（重复的事件撞上唯一索引，不会被写第二遍）。用量事件的分区有 12 个，增加副本数可以加快入账速度。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codeyard-billing
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-billing }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-billing }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-billing }
+    spec:
+      serviceAccountName: codeyard-billing
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: billing
+          image: codeyard-platform
+          # 镜像已经预先放进了集群的节点，本地有就不联网拉取。
+          imagePullPolicy: IfNotPresent
+          command: ["/app/billing"]
+          env:
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: codeyard-secrets, key: mysql-password } }
+          envFrom:
+            - configMapRef: { name: codeyard-config }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          ports:
+            - name: health
+              containerPort: 9090
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 256Mi }
+---
+# 自动扩缩：按排队和运行中的任务数调整执行器的数量（最少 AUTOSCALE_MIN 个，最多 AUTOSCALE_MAX 个，
+# 设置在 ConfigMap 里）。任务多时增加执行器，任务少时减少。
+#
+# 一个副本：两个人同时改同一个数量会互相覆盖。它挂了不影响任务的执行，只是执行器数量不再自动调整。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codeyard-autoscaler
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-autoscaler }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-autoscaler }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-autoscaler }
+    spec:
+      serviceAccountName: codeyard-autoscaler
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: autoscaler
+          image: codeyard-platform
+          # 镜像已经预先放进了集群的节点，本地有就不联网拉取。
+          imagePullPolicy: IfNotPresent
+          command: ["/app/autoscaler"]
+          env:
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: codeyard-secrets, key: mysql-password } }
+          envFrom:
+            - configMapRef: { name: codeyard-config }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          ports:
+            - name: health
+              containerPort: 9090
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }

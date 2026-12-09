@@ -8,12 +8,12 @@
 ## 目录
 
 ```
-cmd/        入口：gateway（接入层）、worker（执行）、billing（计费）、fakellm（假的推理服务）、flowdump（打印消息流）、cyclient（gRPC 命令行客户端）
+cmd/        入口：gateway（接入层）、worker（执行）、billing（计费）、autoscaler（按任务量调整执行器数量）、fakellm（假的推理服务）、flowdump（打印消息流）、cyclient（gRPC 命令行客户端）
 internal/   全部实现代码，按职责分包
 proto/      gRPC 接口定义
 gen/        由接口定义生成的代码
-deploy/     本地依赖的 docker compose
-scripts/    端到端演示、集成测试、生成接口代码
+deploy/     本地依赖的 docker compose、任务镜像和平台镜像的 Dockerfile、Kubernetes 部署文件（deploy/k8s）
+scripts/    端到端演示、集成测试、生成接口代码、打包镜像、部署到本机集群
 ```
 
 ## 开发
@@ -28,6 +28,9 @@ make e2e                端到端演示：提交一个任务，看它在三个�
 make build              编译
 make lint               静态检查
 make proto              修改 proto/ 下的接口定义之后，重新生成 gen/ 下的代码
+make images             打包镜像：codeyard-platform（平台进程）、codeyard-sandbox（任务代码运行的环境）
+make test-k8s           连接本机的 kind 集群，在真实的 Kubernetes 上测试任务 pod（先 make deploy-kind）
+make deploy-kind        部署到本机的 kind 集群并跑一遍端到端演示（需要 kind 和 kubectl）
 ```
 
 ## 任务在容器里执行
@@ -48,6 +51,30 @@ docker build -t codeyard-sandbox deploy/sandbox
 开发时想在本机目录里直接执行命令，设置 `SANDBOX=local`。它不做隔离，不能用来运行不可信的代码。
 
 任务镜像里只需要有 `sh`、`timeout`（coreutils）和 `/proc`，可以换成别的镜像：通过 `SANDBOX_IMAGE` 指定默认镜像，或者在提交任务时为这个任务指定镜像。
+
+## 部署到 Kubernetes
+
+部署文件在 `deploy/k8s/`，每个文件开头有说明。本机验证：
+
+```
+make deploy-kind        建集群（第一次）、打包镜像、部署、等待就绪、跑一遍端到端演示
+bash scripts/scale-test.sh   提交一批任务，看执行器的数量随任务量增减
+```
+
+- **接入层**两个副本，前面是服务 `codeyard-gateway`（HTTP 8080、gRPC 8081）。会话记录和任务状态都在数据库里，请求转给哪个副本都可以。
+  就绪检查查数据库，探活只看进程在不在：数据库临时不可用时副本暂时不接收请求，但不会被重启。
+- **执行器**的数量由自动扩缩进程调整：按排队和运行中的任务数算需要几个执行器（每个执行器同时执行 4 个任务），
+  任务多时增加，任务量降下来 60 秒之后减少，最少 1 个、最多 10 个。多个执行器同属一个消费组，一个任务同一时刻只由一个执行器处理。
+- **任务在独立的 pod 里执行**：每个会话一个 pod 和一块自己的存储卷。执行器通过 Kubernetes 的接口在 pod 里执行命令，
+  执行器所在的节点上不需要有 docker 命令，也不需要存放工作区的目录。同一个会话的前后两个任务可以由不同的执行器、
+  在不同的节点上执行，文件都在这块存储卷上。
+  任务 pod 不带任何访问平台的凭据、不以 root 运行、没有任何特权；拉取仓库用的凭据只在拉取仓库的那一步出现，不进入任务程序所在的容器。
+- **权限**：每个进程用自己的身份运行，只给它工作所需的权限（执行器能创建和操作任务 pod，自动扩缩能修改执行器的数量，其余进程不访问集群接口）。
+- **断网**：网络策略拒绝任务 pod 的全部出网流量。它需要集群的网络组件支持并执行网络策略（Calico、Cilium 等）；
+  不支持的集群不会拦截，这一点要用 `docs/待改进清单.md` 里 D1 的办法确认。
+
+消息队列和数据库在部署文件里是单节点的，只适合验证和小规模使用。生产环境换成集群外的服务，
+改 ConfigMap `codeyard-config` 里的 `KAFKA_BROKERS`、`MYSQL_HOST` 等设置，并把 `KAFKA_REPLICATION_FACTOR` 设为 3。
 
 ## 接口
 

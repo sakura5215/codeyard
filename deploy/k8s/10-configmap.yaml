@@ -1,0 +1,44 @@
+# 各个进程共用的配置。包含密码的内容不放在这里，放在 Secret 里（由部署脚本生成）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codeyard-config
+  namespace: codeyard
+data:
+  # 数据库的位置和账号。密码不写在这里：每个进程的设置里从 Secret codeyard-secrets 取 MYSQL_PASSWORD，
+  # 程序自己把它们拼成连接串。
+  MYSQL_HOST: "codeyard-mysql:3306"
+  MYSQL_USER: "root"
+  MYSQL_DATABASE: "codeyard"
+  KAFKA_BROKERS: "codeyard-kafka:9092"
+  # 单节点的消息队列只存一份。生产环境有多个节点时设为 3。
+  KAFKA_REPLICATION_FACTOR: "1"
+
+  # 演示用：假推理服务。生产环境换成真实的地址（例如 http://vllm.default:8000/v1）。
+  LLM_BASE_URL: "http://codeyard-fakellm:8001/v1"
+  DEFAULT_MODEL: "fake-coder"
+  DEFAULT_MAX_RUNTIME: "120"
+
+  # 执行器在 Kubernetes 的任务 pod 里执行命令（每个会话一个 pod 和一块存储卷）。
+  SANDBOX: "kubernetes"
+  # 任务 pod 使用的镜像、存储卷大小和资源上限。镜像已经预先放进了集群的节点；换成自己的镜像时写镜像仓库里的名字。
+  SANDBOX_IMAGE: "codeyard-sandbox"
+  SANDBOX_STORAGE_SIZE: "2Gi"
+  # 每个任务 pod 的内存上限；SANDBOX_CPUS、SANDBOX_MEMORY 留空时不限制。
+  SANDBOX_MEMORY: "1g"
+  # 任务 pod 放在带有这些标签的节点上，形如 "role=sandbox,team=a"；留空时不限制（可以放到任何节点上）。
+  SANDBOX_NODE_SELECTOR: ""
+
+  # 执行器的并发数：自动扩缩按它换算需要的执行器数量。
+  WORKER_CONCURRENCY: "4"
+  WORKSPACE_TTL: "86400"
+
+  # 自动扩缩：最少 1 个执行器，最多 10 个；每 10 秒检查一次；任务量降下来 60 秒之后才减少执行器。
+  AUTOSCALE_TARGET: "codeyard-worker"
+  AUTOSCALE_MIN: "1"
+  AUTOSCALE_MAX: "10"
+  AUTOSCALE_INTERVAL: "10"
+  AUTOSCALE_SCALE_DOWN_DELAY: "60"
+  AUTOSCALE_SCALE_DOWN_WINDOW: "180"
+
+  LOG_LEVEL: "info"

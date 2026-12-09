@@ -1,0 +1,57 @@
+# 假推理服务：只用于演示和验证。它不调用任何模型，按脚本返回固定内容，让模型给出的命令创建文件、运行检查。
+#
+# 生产环境不部署这一份，把 ConfigMap 里的 LLM_BASE_URL 换成真实推理服务的地址。
+apiVersion: v1
+kind: Service
+metadata:
+  name: codeyard-fakellm
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-fakellm }
+spec:
+  selector: { app.kubernetes.io/name: codeyard-fakellm }
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codeyard-fakellm
+  namespace: codeyard
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-fakellm }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-fakellm }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: fakellm
+          image: codeyard-platform
+          # 镜像已经预先放进了集群的节点，本地有就不联网拉取。
+          imagePullPolicy: IfNotPresent
+          # 监听所有地址：默认只接受本机的连接，那样别的程序访问不到它。
+          # -slow：每次输出前停顿一下，让一轮对话花上几秒（与 scripts/e2e.sh 相同）。
+          command: ["/app/fakellm", "-host", "0.0.0.0", "-port", "8001", "-slow", "700ms"]
+          ports:
+            - containerPort: 8001
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            tcpSocket: { port: 8001 }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: 8001 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }

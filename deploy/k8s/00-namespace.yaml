@@ -1,0 +1,26 @@
+# CodeYard 在 Kubernetes 上的部署文件。
+#
+# 用法：bash scripts/deploy-kind.sh（在本机的 kind 集群里验证）
+#       kubectl apply -f deploy/k8s/（已有集群）
+#
+# 按文件名前面的数字顺序执行：
+#   00  命名空间
+#   10  消息队列和数据库（单节点，只适合验证和小规模使用；生产环境换成集群外的服务，见下面的说明）
+#   20  假推理服务（演示用，生产环境换成真实的推理服务地址）
+#   30  接入层、执行器、计费进程、自动扩缩
+#
+# 生产环境的差别：
+#   - 消息队列和数据库：不在集群里部署 10-*.yaml，把 ConfigMap 里的 MYSQL_DSN、KAFKA_BROKERS 指向
+#     集群外的服务，并把 KAFKA_REPLICATION_FACTOR 设为 3。
+#   - 存储：任务工作区在存储卷上（每个会话一块）。存储卷用的是集群默认的存储类型；
+#     要指定时设 ConfigMap 里的 SANDBOX_STORAGE_CLASS（存储类型需要支持"一个节点读写"，即 ReadWriteOnce）。
+#   - 对外服务：接入层通过 Service codeyard-gateway 提供 HTTP（8080）和 gRPC（8081）；
+#     对外开放时在前面加网关或负载均衡器，并配上 TLS。
+#   - 断网：任务 pod 默认不能访问网络（见 25-rbac.yaml 里的网络策略）。
+#     它需要集群的网络组件支持并执行网络策略（Calico、Cilium 等），不支持时任务 pod 实际上可以联网。
+#   - 自动扩缩：30-autoscaler.yaml 按排队和运行中的任务数调整执行器数量（最少 1 个，最多 10 个）。
+#     执行器同时执行的任务数超过任务主题的分区数（12）之后，多出来的执行器领不到任务。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: codeyard

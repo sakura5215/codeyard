@@ -1,0 +1,11 @@
+# 本机验证用的两节点集群：一个控制平面节点，一个工作节点。
+# 用法：kind create cluster --name codeyard --config deploy/kind/kind.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+    # 任务 pod 和执行器只放在工作节点上，接入层放在控制平面节点上：
+    # 这样能验证"接入层和执行器不在同一台机器上"时流程照常工作。
+    labels:
+      codeyard.dev/role: sandbox

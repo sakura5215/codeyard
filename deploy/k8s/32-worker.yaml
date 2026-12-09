@@ -1,0 +1,66 @@
+# 执行器：领取任务，在任务 pod 里运行模型给出的命令，上报进度和用量。
+#
+# 副本数由自动扩缩进程调整（33-autoscaler.yaml），这里写的 1 是初始数量。
+# 多个执行器同属一个消费组，任务通知被分区后分给各个执行器，一个任务同一时刻只由一个执行器处理。
+# 任务的工作区在存储卷上，不在执行器所在的节点上：同一个会话的前后两个任务可以由不同的执行器执行。
+#
+# 任务的隔离（每个任务 pod 不带凭据、不以 root 运行、不能联网）见 internal/sandboxk8s/backend.go
+# 和 25-rbac.yaml。任务 pod 只占资源上限与申请量之间的差额，一个节点可以同时放多个空闲的任务 pod。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codeyard-worker
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-worker }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-worker }
+  strategy:
+    # 执行器的数量在变，滚动更新时按数量算，不按百分比算。
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-worker }
+    spec:
+      # 执行器要创建和操作任务 pod，用的是它自己的身份和权限（25-rbac.yaml）。
+      serviceAccountName: codeyard-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      # 被停止时（节点维护、减少副本数）：先停止领取新任务，再给正在运行的任务最多 20 秒收尾时间。
+      # 没做完的任务不会被标成失败：执行器失联之后，平台把它们放回队列，由别的执行器从断点接着做。
+      # 这里的等待时间要比执行器自己的收尾时间（SHUTDOWN_GRACE，默认 20 秒）长。
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: worker
+          image: codeyard-platform
+          # 镜像已经预先放进了集群的节点，本地有就不联网拉取。
+          imagePullPolicy: IfNotPresent
+          command: ["/app/worker"]
+          env:
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: codeyard-secrets, key: mysql-password } }
+          envFrom:
+            - configMapRef: { name: codeyard-config }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          readinessProbe:
+            httpGet: { path: /readyz, port: health }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          ports:
+            - name: health
+              containerPort: 9090
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 1Gi }
