@@ -31,7 +31,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== build done, starting processes (logs in data/logs) =="
-# The fake model pauses before every streamed chunk (-slow), so one turn takes a few seconds:/n# that leaves time to send a message while a task is still running (step 9).
+# The fake model pauses before every streamed chunk (-slow), so one turn takes a few seconds.
+# That leaves time to send a message while a task is still running (step 9).
 ./bin/fakellm -port 8001 -slow 700ms > data/logs/fakellm.log 2>&1 & pids+=($!)
 ./bin/billing > data/logs/billing.log 2>&1 & pids+=($!)
 ./bin/worker > data/logs/worker.log 2>&1 & pids+=($!)
@@ -164,6 +165,39 @@ echo
 curl -sf "http://127.0.0.1:8080/v1/sessions/$steer_task" -H "Authorization: Bearer $key" > data/logs/steer-session.json
 echo "messages still waiting in the queue: $(grep -o '"pending_messages":\[[^]]*\]' data/logs/steer-session.json | grep -o '"id"' | wc -l)"
 echo "(the fake model restates the message in its final answer; see user_message_delivered in the message flow below)"
+
+# submit_model submits a task that runs with a model other than the default one (the batch's model field).
+submit_model() {
+  curl -sf -X POST http://127.0.0.1:8080/v1/tasks -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
+    -d "{\"idempotency_key\":\"$1\",\"batch\":{\"model\":\"$3\"},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+    | sed -E 's/.*"id":"([^"]+)".*/\1/'
+}
+
+echo "== 10. the model's reply is cut off by the output limit: the half-written tool call is not run =="
+cut_task=$(submit_model "$run_id-cut" "$key" fake-coder-truncate)
+wait_done "$cut_task" "$key"
+curl -sf "http://127.0.0.1:8080/v1/tasks/$cut_task" -H "Authorization: Bearer $key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
+echo
+# The first reply asked for write_file with an incomplete argument. The platform did not run it:
+# it answered the model with a note, and the model asked again, this time in full.
+curl -sf "http://127.0.0.1:8080/v1/sessions/$cut_task" -H "Authorization: Bearer $key" > data/logs/cut-session.json
+echo "tool calls that were not run, then explained to the model: $(grep -o '这次调用没有执行' data/logs/cut-session.json | wc -l)"
+echo "replies marked as cut off in the session record: $(grep -o '"truncated":true' data/logs/cut-session.json | wc -l)"
+echo "file written by the second, complete request:"
+cat "data/workspaces/codeyard-$cut_task/hello.py"
+
+echo "== 11. the model service rejects a request because the conversation no longer fits: the conversation is compacted and the request is retried =="
+long_task=$(submit_model "$run_id-overflow" "$key" fake-coder-overflow)
+wait_done "$long_task" "$key"
+curl -sf "http://127.0.0.1:8080/v1/tasks/$long_task" -H "Authorization: Bearer $key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
+echo
+curl -sf "http://127.0.0.1:8080/v1/sessions/$long_task" -H "Authorization: Bearer $key" > data/logs/overflow-session.json
+echo "earlier conversation replaced by a summary, then the work went on:"
+echo "compactions in the session record: $(grep -o '"kind":"compaction"' data/logs/overflow-session.json | wc -l)"
+echo "file written after the retry:"
+cat "data/workspaces/codeyard-$long_task/hello.py"
 
 echo "== message flow (what travelled through Kafka, in arrival order) =="
 cat data/logs/flow.log

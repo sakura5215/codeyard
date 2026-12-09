@@ -28,6 +28,8 @@ type Report struct {
 	CachedRatio float64
 	// Compactions 是压缩次数。
 	Compactions int
+	// TruncatedReplies 是因为达到输出长度上限而被截断的回复次数。它偏多说明模型一次输出的内容太长。
+	TruncatedReplies int
 	// PromptTokensSaved 是估算值：如果不压缩，各轮的上下文会比实际大多少，全部轮次加起来。
 	PromptTokensSaved int
 	// ToolCalls 是每个工具被调用的次数。
@@ -64,6 +66,9 @@ func Analyze(entries []Entry) (Report, error) {
 				rep.ContextWindow = p.ContextWindow
 			}
 			rep.Turns++
+			if p.Truncated {
+				rep.TruncatedReplies++
+			}
 			if p.Usage == nil {
 				continue
 			}
@@ -113,6 +118,9 @@ func (r Report) String() string {
 			r.Compactions, r.CompactionUsage.PromptTokens, r.CompactionUsage.CompletionTokens, r.PromptTokensSaved)
 	}
 	s += fmt.Sprintf("\n每轮上下文大小 %v，峰值 %d", r.Context, r.ContextPeak)
+	if r.TruncatedReplies > 0 {
+		s += fmt.Sprintf("\n回复被截断 %d 次", r.TruncatedReplies)
+	}
 	if len(r.ToolCalls) > 0 {
 		s += "\n工具调用次数与送入上下文的 token（估算）："
 		for name, n := range r.ToolCalls {

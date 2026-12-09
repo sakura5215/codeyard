@@ -84,7 +84,11 @@ func (p *openAIProvider) ChatStream(ctx context.Context, req *Request) (<-chan S
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		cancel()
-		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: string(raw), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		httpErr := &HTTPError{StatusCode: resp.StatusCode, Body: string(raw), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
+		if overflow := overflowError(httpErr, ""); overflow != nil {
+			return nil, overflow
+		}
+		return nil, httpErr
 	}
 
 	ch := make(chan StreamEvent)
@@ -242,19 +246,24 @@ type wireError struct {
 func (p *openAIProvider) readStream(body io.Reader, ch chan<- StreamEvent) {
 	reader := bufio.NewReaderSize(body, 64*1024)
 	acc := newToolAccumulator()
+	// reason 是服务端给出的结束原因，随结束事件一起发出。
+	reason := ""
 	finish := func() {
 		calls := acc.take()
 		for i := range calls {
 			ch <- StreamEvent{Type: StreamToolCall, Tool: &calls[i]}
 		}
 	}
+	done := func() {
+		finish()
+		ch <- StreamEvent{Type: StreamDone, Finish: reason}
+	}
 	for {
 		line, err := reader.ReadString('\n')
 		if trimmed := strings.TrimRight(line, "\r\n"); strings.HasPrefix(trimmed, "data:") {
 			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 			if data == "[DONE]" {
-				finish()
-				ch <- StreamEvent{Type: StreamDone}
+				done()
 				return
 			}
 			var chunk wireChunk
@@ -263,7 +272,12 @@ func (p *openAIProvider) readStream(body io.Reader, ch chan<- StreamEvent) {
 				return
 			}
 			if chunk.Error != nil {
-				ch <- StreamEvent{Type: StreamError, Err: fmt.Errorf("llm: %s 返回错误: %s", p.name, chunk.Error.Message)}
+				err := fmt.Errorf("llm: %s 返回错误: %s", p.name, chunk.Error.Message)
+				// 输入太长时，有的服务不返回状态码，而是在流里给出错误。
+				if overflow := overflowError(err, fmt.Sprint(chunk.Error.Code)); overflow != nil {
+					err = overflow
+				}
+				ch <- StreamEvent{Type: StreamError, Err: err}
 				return
 			}
 			for _, choice := range chunk.Choices {
@@ -274,6 +288,9 @@ func (p *openAIProvider) readStream(body io.Reader, ch chan<- StreamEvent) {
 					ch <- StreamEvent{Type: StreamText, Text: choice.Delta.Content}
 				}
 				acc.add(choice.Delta.ToolCalls)
+				if choice.FinishReason != nil && *choice.FinishReason != "" {
+					reason = *choice.FinishReason
+				}
 			}
 			if chunk.Usage != nil {
 				u := Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens}
@@ -289,8 +306,7 @@ func (p *openAIProvider) readStream(body io.Reader, ch chan<- StreamEvent) {
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				finish()
-				ch <- StreamEvent{Type: StreamDone}
+				done()
 				return
 			}
 			ch <- StreamEvent{Type: StreamError, Err: fmt.Errorf("llm: 读取 %s 的返回流: %w", p.name, err)}

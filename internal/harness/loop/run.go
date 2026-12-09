@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -56,6 +57,8 @@ func (h *Harness) newRun(taskID string, sess *session.Log) *run {
 func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error) {
 	cfg := r.h.cfg
 	deadline := time.Now().Add(cfg.MaxRuntime)
+	// truncated 是到这一轮为止，模型的回复连续被截断的次数。
+	truncated := 0
 	for {
 		if status := r.stopStatus(ctx, deadline); status != "" {
 			return r.finish(ctx, status, "", nil), nil
@@ -74,7 +77,7 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 		}
 
 		if r.hist.ShouldCompact() {
-			if err := r.compact(ctx); err != nil {
+			if err := r.compact(ctx, false); err != nil {
 				if errors.Is(err, ErrQuotaExhausted) {
 					return r.finish(ctx, StatusQuotaExhausted, "", err), nil
 				}
@@ -92,26 +95,34 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 			return r.finish(ctx, statusForBudget(err), "", err), nil
 		}
 		reply, err := r.sample(ctx, turn)
+		if llm.IsContextOverflow(err) {
+			// 对话已经放不进模型的上下文窗口：压缩一次，再试这一轮的请求。
+			reply, err = r.recoverOverflow(ctx, turn, err)
+		}
 		if err != nil {
-			return r.finish(ctx, StatusFailed, "", err), nil
+			return r.finish(ctx, statusForBudget(err), "", err), nil
 		}
 		r.usage.Add(reply.usage)
-		// 先把模型的回复和这一轮的用量记进日志，再执行工具。
-		// 进程在工具执行途中重启时，才能从日志看出哪些调用还没有结果。
-		var usagePtr *llm.Usage
-		if reply.usage.PromptTokens > 0 || reply.usage.CompletionTokens > 0 {
-			u := reply.usage
-			usagePtr = &u
+
+		// 回复被截断时内容不完整，它要求的工具调用不能执行（参数可能只写了一半）。
+		// 连续几次都被截断，说明照这样输出下去不会有完整的结果，任务以失败结束。
+		if reply.finish == llm.FinishLength {
+			truncated++
+			if truncated >= maxTruncatedReplies {
+				return r.finish(ctx, StatusFailed, "", fmt.Errorf("loop: 模型的回复连续 %d 次达到输出长度的上限，内容不完整", truncated)), nil
+			}
+		} else {
+			truncated = 0
 		}
-		if _, err := r.sess.Append(ctx, session.KindAssistantMessage, session.AssistantMessagePayload{
-			Message: reply.message, Turn: turn, Usage: usagePtr, Total: r.sessionUsage(), Took: reply.took, ContextWindow: cfg.ContextWindow,
-		}); err != nil {
-			return r.finish(ctx, StatusFailed, "", fmt.Errorf("loop: 写入会话日志: %w", err)), nil
+		if err := r.recordReply(ctx, turn, reply); err != nil {
+			return r.finish(ctx, StatusFailed, "", err), nil
 		}
-		r.hist.Append(reply.message)
-		r.hist.ObserveUsage(reply.usage)
-		if r.h.opts.OnUsage != nil {
-			r.h.opts.OnUsage(ctx, turn, reply.usage)
+		if reply.finish == llm.FinishLength {
+			if err := r.rejectTruncated(ctx, turn, reply); err != nil {
+				return r.finish(ctx, StatusFailed, "", err), nil
+			}
+			r.emit(ctx, events.TypeTurnCompleted, events.TurnCompletedPayload{Turn: turn})
+			continue
 		}
 
 		// 模型没有要求调用工具，说明它认为任务已经完成。
@@ -124,6 +135,89 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 		}
 		r.emit(ctx, events.TypeTurnCompleted, events.TurnCompletedPayload{Turn: turn})
 	}
+}
+
+// maxTruncatedReplies 是模型的回复连续被截断多少次之后，任务以失败结束。
+//
+// 每一次被截断的回复都要模型重新输出一遍，一直截断就没有进展，所以要有个上限。
+const maxTruncatedReplies = 3
+
+// recordReply 先把模型的回复和这一轮的用量记进日志和对话，之后才执行工具。
+// 进程在工具执行途中重启时，才能从日志看出哪些调用还没有结果。
+//
+// 回复什么内容都没有（被截断得太早）时不记助手消息：对话里不能出现一条既没有文字、
+// 也没有工具调用的助手消息，推理服务会拒绝这样的请求。
+func (r *run) recordReply(ctx context.Context, turn int, reply reply) error {
+	if reply.finish == llm.FinishLength {
+		// 被截断的工具参数在日志和对话里都记成空参数（{}）：残缺的参数不是合法的 JSON，
+		// 记不进日志，有些推理服务下次收到它时也会拒绝整个请求。
+		for i := range reply.message.ToolCalls {
+			if !json.Valid(reply.message.ToolCalls[i].Args) {
+				reply.message.ToolCalls[i].Args = json.RawMessage("{}")
+			}
+		}
+	}
+	if reply.text != "" || len(reply.message.ToolCalls) > 0 {
+		var usagePtr *llm.Usage
+		if reply.usage.PromptTokens > 0 || reply.usage.CompletionTokens > 0 {
+			u := reply.usage
+			usagePtr = &u
+		}
+		payload := session.AssistantMessagePayload{
+			Message: reply.message, Turn: turn, Usage: usagePtr, Total: r.sessionUsage(), Took: reply.took,
+			ContextWindow: r.h.cfg.ContextWindow, Truncated: reply.finish == llm.FinishLength,
+		}
+		if _, err := r.sess.Append(ctx, session.KindAssistantMessage, payload); err != nil {
+			return fmt.Errorf("loop: 写入会话日志: %w", err)
+		}
+		r.hist.Append(reply.message)
+	}
+	r.hist.ObserveUsage(reply.usage)
+	if r.h.opts.OnUsage != nil {
+		r.h.opts.OnUsage(ctx, turn, reply.usage)
+	}
+	return nil
+}
+
+// truncatedCallNote 是回复被截断时，写给每个没有执行的工具调用的说明。
+const truncatedCallNote = "这次调用没有执行：模型上一条回复达到了输出长度的上限，这里的参数不完整。" +
+	"请重新发起这个调用；一次要写的内容太多时拆成几次，每次少写一些。"
+
+// truncatedReplyNote 是回复被截断、并且没有工具调用时，写给模型的话。
+const truncatedReplyNote = "系统提示：你上一条回复达到了输出长度的上限，后面的内容没有输出出来。" +
+	"请把剩下的内容说完，并尽量精简；一次写不完的内容就分几次写。"
+
+// rejectTruncated 处理一次被截断的回复：它要求的工具调用一个都不执行，每个调用给模型回一条说明，
+// 让模型重新发起。回复里没有工具调用时，告诉模型接着把话说完。
+// 回复本身已经由 recordReply 记进日志和对话。
+func (r *run) rejectTruncated(ctx context.Context, turn int, reply reply) error {
+	if len(reply.message.ToolCalls) == 0 {
+		return r.appendNotice(ctx, truncatedReplyNote)
+	}
+	for i := range reply.message.ToolCalls {
+		call := reply.message.ToolCalls[i]
+		msg := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: truncatedCallNote}
+		r.emit(ctx, events.TypeToolCalled, events.ToolCalledPayload{Turn: turn, Call: call.ID, Name: call.Name, Args: call.Args})
+		payload := session.ToolResultPayload{
+			CallID: call.ID, Name: call.Name, Output: truncatedCallNote, Err: truncatedCallNote, Skipped: true, Turn: turn,
+			Tokens: history.EstimateTokens([]llm.Message{msg}),
+		}
+		if _, err := r.sess.Append(ctx, session.KindToolResult, payload); err != nil {
+			return fmt.Errorf("loop: 写入会话日志: %w", err)
+		}
+		r.hist.Append(msg)
+		r.emit(ctx, events.TypeToolFinished, events.ToolFinishedPayload{Turn: turn, CallID: call.ID, Output: truncatedCallNote, Err: truncatedCallNote})
+	}
+	return nil
+}
+
+// appendNotice 写入一条系统说明。系统说明以用户角色的消息进入模型上下文。
+func (r *run) appendNotice(ctx context.Context, text string) error {
+	if _, err := r.sess.Append(ctx, session.KindNotice, session.NoticePayload{Text: text}); err != nil {
+		return fmt.Errorf("loop: 写入系统说明: %w", err)
+	}
+	r.hist.Append(llm.Message{Role: llm.RoleUser, Content: text})
+	return nil
 }
 
 // sessionUsage 返回到此刻为止整个会话的累计用量，包括之前的任务用掉的部分。
@@ -188,6 +282,14 @@ func statusForBudget(err error) Status {
 	return StatusFailed
 }
 
+// estimateCompaction 估算把 older 这些消息写成摘要的请求规模（输入部分）。
+func estimateCompaction(older []llm.Message) int {
+	return history.EstimateTokens(older) + history.EstimateTokens([]llm.Message{
+		{Role: llm.RoleUser, Content: "此前的对话记录"},
+		{Role: llm.RoleSystem, Content: "把对话记录写成摘要"},
+	})
+}
+
 // estimate 预估一次请求的规模：输入按对话内容、系统提示词和工具定义估算，输出按配置的上限。
 func (r *run) estimate(kind RequestKind) (Estimate, error) {
 	est := Estimate{Kind: kind, OutputTokens: r.h.cfg.MaxOutputTokens}
@@ -196,10 +298,7 @@ func (r *run) estimate(kind RequestKind) (Estimate, error) {
 		if !ok {
 			return est, nil
 		}
-		est.PromptTokens = history.EstimateTokens(older) + history.EstimateTokens([]llm.Message{
-			{Role: llm.RoleUser, Content: "此前的对话记录"},
-			{Role: llm.RoleSystem, Content: "把对话记录写成摘要"},
-		})
+		est.PromptTokens = estimateCompaction(older)
 		return est, nil
 	}
 	defs, err := r.h.reg.Definitions(r.toolset)
@@ -253,6 +352,8 @@ type reply struct {
 	text    string
 	usage   llm.Usage
 	took    time.Duration
+	// finish 是这次回复的结束原因，取值见 llm.FinishStop 等。
+	finish string
 }
 
 // sample 请求模型并读完整返回流。
@@ -286,6 +387,8 @@ func (r *run) sample(ctx context.Context, turn int) (reply, error) {
 			if ev.Usage != nil {
 				rep.usage = *ev.Usage
 			}
+		case llm.StreamDone:
+			rep.finish = ev.Finish
 		case llm.StreamError:
 			return reply{}, fmt.Errorf("loop: 第 %d 轮模型返回出错: %w", turn, ev.Err)
 		}
@@ -299,6 +402,30 @@ func (r *run) sample(ctx context.Context, turn int) (reply, error) {
 	rep.message.Content = rep.text
 	rep.took = time.Since(started)
 	return rep, nil
+}
+
+// recoverOverflow 处理"对话放不进模型的上下文窗口"：先压缩对话，再把这一轮的请求重试一次。
+//
+// 按期压缩靠的是对上下文大小的估算，估算偏小、或者配置的窗口比模型实际的大时，
+// 推理服务会拒绝请求。这里压缩一次作为补救。只重试一次：压缩之后还放不下，
+// 说明放不下的就是最后这几条消息，再压缩也无济于事，返回错误让任务以失败结束。
+func (r *run) recoverOverflow(ctx context.Context, turn int, cause error) (reply, error) {
+	r.h.opts.Logger.WarnContext(ctx, "对话超出了模型的上下文窗口，压缩后重试这一轮的请求",
+		"task", r.taskID, "turn", turn, "err", cause)
+	if err := r.compact(ctx, true); err != nil {
+		if errors.Is(err, ErrQuotaExhausted) {
+			return reply{}, err
+		}
+		return reply{}, fmt.Errorf("loop: 第 %d 轮的对话超出了模型的上下文窗口，而且无法再压缩（%s）: %w", turn, err, cause)
+	}
+	rep, err := r.sample(ctx, turn)
+	if err == nil {
+		return rep, nil
+	}
+	if llm.IsContextOverflow(err) {
+		return reply{}, fmt.Errorf("loop: 第 %d 轮的对话超出了模型的上下文窗口，压缩之后仍然放不下，请换用上下文窗口更大的模型或开一个新的会话: %w", turn, err)
+	}
+	return reply{}, err
 }
 
 // runTools 执行模型要求的全部工具调用，每个工具一结束就把它的结果记进日志和对话。
@@ -330,18 +457,21 @@ func (r *run) runTools(ctx context.Context, ws sandbox.Workspace, turn int, call
 }
 
 // compact 把较早的对话换成摘要。模型生成摘要失败时，用一段简短说明代替。
-func (r *run) compact(ctx context.Context) error {
+//
+// allowTail 为 true 时（补救性的压缩，见 recoverOverflow），按保留量找不到切点就退一步：
+// 只保留最后一组，前面的全部换成摘要。
+func (r *run) compact(ctx context.Context, allowTail bool) error {
 	older, recent, ok := r.hist.Split()
+	if !ok && allowTail {
+		older, recent, ok = r.hist.SplitTail()
+	}
 	if !ok {
 		return fmt.Errorf("loop: 对话过长但找不到合适的压缩切点")
 	}
 	before := r.hist.Tokens()
 	payload := session.CompactionPayload{DroppedMessages: len(older), BeforeTokens: before}
 	// 生成摘要同样是一次模型请求：额度不够时不发这次请求。
-	est, estErr := r.estimate(RequestCompaction)
-	if estErr != nil {
-		return estErr
-	}
+	est := Estimate{Kind: RequestCompaction, PromptTokens: estimateCompaction(older), OutputTokens: r.h.cfg.MaxOutputTokens}
 	if err := r.checkBudget(ctx, est); err != nil {
 		return err
 	}

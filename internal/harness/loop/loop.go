@@ -3,6 +3,9 @@
 // 一轮做这些事：检查是否该停下 → 把用户中途发来的消息交给模型 → 检查是否需要压缩上下文 →
 // 确认额度够用 → 请求模型 → 执行模型要求的工具调用 → 把结果记进日志。模型不再要求调用工具时，任务结束。
 //
+// 请求模型有两种失败不用结束任务：回复因为达到输出长度上限被截断时，它要求的工具调用不执行，
+// 模型被要求重新发起；对话放不进模型的上下文窗口时，先压缩对话，再把这一轮的请求重试一次。
+//
 // 用户在任务还在进行时发来的消息不会丢：它们先放在会话的消息队列里（Inbox），每一轮请求模型之前
 // 被取出来加进对话。正在进行的这一轮不被打断，模型在下一次请求时看到它们。
 // 发到消息队列、worker 从队列里取出消息，这两步不在同一个事务里：进程如果在两步之间崩溃，任务会从断点重新运行，
@@ -420,10 +423,9 @@ func (r *run) settleTail(ctx context.Context, ws sandbox.Workspace, state sessio
 		notice.Text = stopNotice(state.Ended)
 	}
 	if notice.Text != "" {
-		if _, err := r.sess.Append(ctx, session.KindNotice, notice); err != nil {
-			return fmt.Errorf("写入系统说明: %w", err)
+		if err := r.appendNotice(ctx, notice.Text); err != nil {
+			return err
 		}
-		r.hist.Append(llm.Message{Role: llm.RoleUser, Content: notice.Text})
 	}
 	// 只有带任务标识的开始记录才能确定是这个任务的；旧日志不补，按原来的方式处理。
 	if state.Start != nil && state.Start.TaskID == r.taskID && !state.InstructionDelivered && state.Start.Instruction != "" {

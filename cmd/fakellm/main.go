@@ -8,6 +8,14 @@
 //
 // 用法：go run ./cmd/fakellm -port 8001
 // 可选 -fail-times N：前 N 个请求返回 500，用来验证重试。
+//
+// 按请求里的模型名区分几种表现（提交任务时在批次的 model 字段里指定）：
+//
+//	fake-coder           正常表现，见上面的脚本
+//	fake-coder-truncate  第一次回复被截断：工具调用只写到一半就结束了（结束原因是 length）
+//	fake-coder-overflow  第二次请求被拒绝：对话放不进模型的上下文窗口（返回 400）
+//
+// 生成摘要的请求（系统提示词以"你在压缩"开头）返回一段固定的摘要文字，不调用工具。
 package main
 
 import (
@@ -93,15 +101,29 @@ func main() {
 			return
 		}
 		toolResults := 0
+		// skipped 是"没有执行"的工具结果：模型的回复被截断时，主循环给它要求的每个调用回一条说明。
+		skipped := 0
 		promptChars := 0
+		// summarizing 表示这是生成摘要的请求。compacted 表示对话里已经有摘要：之前压缩过。
+		summarizing, compacted := false, false
 		// 用户在任务开始之后又说的话：第一条用户消息之后的用户消息，系统说明（以方括号开头）不算。
 		// 真实的模型会根据这些话调整工作；假模型不调整做法，只在最终回答里复述它们，
 		// 用来验证任务运行期间发的消息确实到了模型手里。
 		var later []string
 		users := 0
 		for _, m := range req.Messages {
+			if m.Role == "system" && strings.HasPrefix(m.Content, "你在压缩") {
+				summarizing = true
+			}
+			if m.Role == "user" && strings.HasPrefix(m.Content, "[以下是此前对话的摘要") {
+				compacted = true
+			}
 			if m.Role == "tool" {
-				toolResults++
+				if strings.HasPrefix(m.Content, "这次调用没有执行") {
+					skipped++
+				} else {
+					toolResults++
+				}
 			}
 			if m.Role == "user" {
 				users++
@@ -111,9 +133,34 @@ func main() {
 			}
 			promptChars += len(m.Content)
 		}
-		text, calls := script(toolResults, later)
+		var text string
+		var calls []call
+		truncated, refused := false, false
+		switch {
+		case summarizing:
+			text = "用户要求创建 hello.py 并核对内容；已经完成的步骤见上面。"
+		case req.Model == "fake-coder-overflow" && toolResults == 1 && !compacted:
+			// 对话已经有一条执行过的工具结果、还没有压缩过：拒绝这一次请求。
+			refused = true
+		default:
+			text, calls = script(toolResults, later)
+			if req.Model == "fake-coder-truncate" && toolResults == 0 && skipped == 0 && !compacted {
+				// 这个任务的第一条回复：工具调用写到一半就结束。
+				truncated = true
+			}
+		}
+		if refused {
+			n := served.Add(1)
+			log.Printf("第 %d 个请求：模型=%s 消息=%d 工具结果=%d → 拒绝：对话超出了上下文窗口", n, req.Model, len(req.Messages), toolResults)
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"This model's maximum context length is 2048 tokens. However, you requested 3000 tokens (3000 in the messages, 0 in the completion).","type":"BadRequestError","code":400}}`)
+			return
+		}
 		n := served.Add(1)
-		log.Printf("第 %d 个请求：模型=%s 消息=%d 工具结果=%d 用户后续的话=%d → %s", n, req.Model, len(req.Messages), toolResults, len(later), describe(text, calls))
+		log.Printf("第 %d 个请求：模型=%s 消息=%d 工具结果=%d 没有执行=%d 用户后续的话=%d → %s", n, req.Model, len(req.Messages), toolResults, skipped, len(later), describe(text, calls))
+		if truncated {
+			log.Printf("第 %d 个请求：这一条回复被截断", n)
+		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
@@ -129,7 +176,23 @@ func main() {
 				time.Sleep(*slow)
 			}
 		}
+		if truncated {
+			// 工具调用只发出编号、名称和半截参数，然后以 length 结束：参数不是合法的 JSON。
+			pause()
+			var head toolCallDelta
+			head.ID = "call_write"
+			head.Function.Name = "write_file"
+			send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{ToolCalls: []toolCallDelta{head}}}}})
+			pause()
+			var cut toolCallDelta
+			cut.Function.Arguments = `{"path":"hello.py","conte`
+			send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{ToolCalls: []toolCallDelta{cut}}}}})
+			calls = []call{{ID: "call_write", Name: "write_file", Args: cut.Function.Arguments}}
+		}
 		for i, c := range calls {
+			if truncated {
+				break
+			}
 			pause()
 			var first toolCallDelta
 			first.Index = i
@@ -155,7 +218,11 @@ func main() {
 			completion += len(c.Args) + len(c.Name)
 		}
 		pause()
-		send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{}, FinishReason: "stop"}}, Usage: &usage{
+		reason := "stop"
+		if truncated {
+			reason = "length"
+		}
+		send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{}, FinishReason: reason}}, Usage: &usage{
 			PromptTokens: promptChars/4 + 120, CompletionTokens: completion, TotalTokens: promptChars/4 + 120 + completion,
 			PromptTokensDetails: &promptDetails{CachedTokens: 64}, CompletionTokensDetails: &completionDetails{ReasoningTokens: 0},
 		}})

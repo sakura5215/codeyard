@@ -103,6 +103,9 @@ type AssistantMessagePayload struct {
 	Took time.Duration `json:"took"`
 	// ContextWindow 是运行时假定的上下文窗口大小。
 	ContextWindow int `json:"context_window,omitempty"`
+	// Truncated 表示这次回复因为达到输出长度上限而被截断，内容不完整。
+	// 此时回复里的工具调用都没有执行，紧跟着的工具结果是"没有执行"的说明。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // ToolResultPayload 是一次工具执行的结果。
@@ -114,6 +117,8 @@ type ToolResultPayload struct {
 	Err string `json:"error,omitempty"`
 	// Denied 表示这次调用被审批链拒绝。
 	Denied bool `json:"denied,omitempty"`
+	// Skipped 表示这次调用没有执行：模型的回复被截断，调用参数不完整。
+	Skipped bool `json:"skipped,omitempty"`
 	// Interrupted 表示这次调用因为进程重启而没有拿到真实结果。
 	Interrupted bool `json:"interrupted,omitempty"`
 	// Turn 是这次调用属于第几轮。

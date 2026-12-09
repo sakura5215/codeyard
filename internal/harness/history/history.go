@@ -127,6 +127,25 @@ func (m *Manager) Split() (older, recent []llm.Message, ok bool) {
 	return m.messages[:cut], m.messages[cut:], true
 }
 
+// SplitTail 把对话分成两部分：除最后一组之外的全部，和最后一组。
+//
+// 最后一组是一条用户消息，或者一条助手消息连同它的全部工具结果。
+// 它用在这样的情况：对话放不进模型的上下文窗口，需要压缩之后重试，但对话总共也没有多少内容，
+// 按保留量找不到切点。这时能做的只有把前面的全部换成摘要，只留最后一组。
+// 没有可压缩的前面部分时 ok 为 false。
+func (m *Manager) SplitTail() (older, recent []llm.Message, ok bool) {
+	total := len(m.messages)
+	start := total - 1
+	// 末尾是工具结果时，往前找到发起这些调用的助手消息。
+	for start > 0 && m.messages[start].Role == llm.RoleTool {
+		start--
+	}
+	if start <= 0 {
+		return nil, nil, false
+	}
+	return m.messages[:start], m.messages[start:], true
+}
+
 // isBoundary 判断第 i 条消息能否作为保留部分的起点。
 //
 // 一组"助手消息加它的工具结果"必须整体保留或整体压缩，所以切点只能落在

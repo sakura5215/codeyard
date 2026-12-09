@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -117,6 +118,75 @@ func TestOpenAIServerRejects(t *testing.T) {
 	}
 	if IsRetryable(err) {
 		t.Errorf("401 不应该重发")
+	}
+}
+
+func TestOpenAIDoneCarriesFinishReason(t *testing.T) {
+	server, _ := serveSSE(t, []string{
+		"data: " + `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"write_file","arguments":"{\"path\":\"a.go\",\"conte` + `"` + "}}]}}]}\n\n",
+		"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+		"data: [DONE]\n\n",
+	}, nil, 200)
+	p := NewOpenAICompatible("vllm", server.URL, "", HTTPOptions{})
+	ch, err := p.ChatStream(context.Background(), &Request{Model: "qwen", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	got := drain(t, ch)
+	if len(got) != 2 || got[1].Type != StreamDone || got[1].Finish != FinishLength {
+		t.Fatalf("结束事件应带出结束原因 length: %+v", got)
+	}
+	if got[0].Type != StreamToolCall || json.Valid(got[0].Tool.Args) || !strings.Contains(string(got[0].Tool.Args), "conte") {
+		t.Errorf("被截断的参数应原样交给调用方判断（它不是合法的 JSON）: %+v", got[0].Tool)
+	}
+}
+
+func TestContextOverflowIsRecognized(t *testing.T) {
+	vllm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"This model's maximum context length is 32768 tokens. However, you requested 40000 tokens.","type":"BadRequestError","code":400}}`)
+	}))
+	t.Cleanup(vllm.Close)
+	p := NewOpenAICompatible("vllm", vllm.URL, "", HTTPOptions{})
+	_, err := p.ChatStream(context.Background(), &Request{Model: "qwen", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	if !IsContextOverflow(err) {
+		t.Fatalf("应识别为对话超出上下文窗口: %v", err)
+	}
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != 400 {
+		t.Errorf("应同时保留原始的错误状态: %v", err)
+	}
+	if IsRetryable(err) {
+		t.Errorf("对话超窗不是临时故障，原样重发没有用")
+	}
+}
+
+func TestContextOverflowInStream(t *testing.T) {
+	server, _ := serveSSE(t, []string{
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"he\"}}]}\n\n",
+		"data: {\"error\":{\"message\":\"prompt is too long: 210000 tokens\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}\n\n",
+	}, nil, 200)
+	p := NewOpenAICompatible("openai", server.URL, "", HTTPOptions{})
+	ch, err := p.ChatStream(context.Background(), &Request{Model: "gpt", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("ChatStream: %v", err)
+	}
+	got := drain(t, ch)
+	if len(got) != 2 || got[1].Type != StreamError || !IsContextOverflow(got[1].Err) {
+		t.Fatalf("流中途的超窗错误应被识别: %+v", got)
+	}
+}
+
+func TestOtherClientErrorsAreNotOverflow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"message":"Invalid request: tools[0].function.parameters is invalid"}}`)
+	}))
+	t.Cleanup(server.Close)
+	p := NewOpenAICompatible("vllm", server.URL, "", HTTPOptions{})
+	_, err := p.ChatStream(context.Background(), &Request{Model: "qwen", Messages: []Message{{Role: RoleUser, Content: "hi"}}})
+	if err == nil || IsContextOverflow(err) {
+		t.Fatalf("普通的请求错误不应被当成对话超窗: %v", err)
 	}
 }
 

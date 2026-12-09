@@ -19,7 +19,10 @@ import (
 type Turn struct {
 	Text      string
 	ToolCalls []llm.ToolCall
-	Err       error
+	// Finish 是这一轮的结束原因，为空时按 StopReason 推断：有工具调用是 tool_calls，否则是 stop。
+	// 设成 llm.FinishLength 可以模拟回复被截断。
+	Finish string
+	Err    error
 }
 
 // Fake 是按脚本返回结果的假模型。
@@ -92,9 +95,19 @@ func (f *Fake) ChatStream(ctx context.Context, req *llm.Request) (<-chan llm.Str
 			PromptTokens:     prompt,
 			CompletionTokens: len(turn.Text),
 		}}
-		ch <- llm.StreamEvent{Type: llm.StreamDone}
+		ch <- llm.StreamEvent{Type: llm.StreamDone, Finish: f.finish(turn)}
 	}()
 	return ch, nil
+}
+
+func (f *Fake) finish(turn Turn) string {
+	if turn.Finish != "" {
+		return turn.Finish
+	}
+	if len(turn.ToolCalls) > 0 {
+		return llm.FinishToolCalls
+	}
+	return llm.FinishStop
 }
 
 // Call 构造一个工具调用，args 是任意可序列化的值。

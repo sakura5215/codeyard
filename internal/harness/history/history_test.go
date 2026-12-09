@@ -100,3 +100,45 @@ func TestCompactAndFallback(t *testing.T) {
 		t.Errorf("兜底摘要应带上最后一条模型回复: %q", fallback)
 	}
 }
+
+func TestSplitTail(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "fix"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "write_file"}}},
+		{Role: llm.RoleTool, ToolCallID: "1", Content: "ok"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "2", Name: "list_dir"}, {ID: "3", Name: "read_file"}}},
+		{Role: llm.RoleTool, ToolCallID: "2", Content: "dir/"},
+		{Role: llm.RoleTool, ToolCallID: "3", Content: big(100)},
+	}
+	m := New(Config{CompactThreshold: 1000, KeepTokens: 4000})
+	m.Append(msgs...)
+	// 按保留量找不到切点（对话总共也不够保留量）。
+	if _, _, ok := m.Split(); ok {
+		t.Fatalf("对话不够保留量时按保留量应找不到切点")
+	}
+	older, recent, ok := m.SplitTail()
+	if !ok || len(older) != 3 || len(recent) != 3 || recent[0].ToolCalls[0].ID != "2" || recent[2].ToolCallID != "3" {
+		t.Errorf("最后一组应是助手消息连同它的全部工具结果: ok=%v older=%d recent=%+v", ok, len(older), recent)
+	}
+
+	// 末尾是用户消息时，最后一组就是这一条。
+	m = New(Config{CompactThreshold: 1000, KeepTokens: 4000})
+	m.Append(msgs...)
+	m.Append(llm.Message{Role: llm.RoleUser, Content: "continue"})
+	if older, recent, ok := m.SplitTail(); !ok || len(older) != 6 || len(recent) != 1 || recent[0].Content != "continue" {
+		t.Errorf("末尾是用户消息时应只保留这一条: ok=%v older=%d recent=%+v", ok, len(older), recent)
+	}
+
+	// 没有可以压缩的前面部分。
+	for _, short := range [][]llm.Message{
+		nil,
+		{{Role: llm.RoleUser, Content: "fix"}},
+		{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "1", Name: "list_dir"}}}, {Role: llm.RoleTool, ToolCallID: "1", Content: "dir/"}},
+	} {
+		m = New(Config{})
+		m.Append(short...)
+		if _, _, ok := m.SplitTail(); ok {
+			t.Errorf("没有前面部分时不应给出切点: %+v", short)
+		}
+	}
+}

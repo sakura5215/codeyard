@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -101,7 +102,23 @@ type StreamEvent struct {
 	Tool  *ToolCall
 	Usage *Usage
 	Err   error
+	// Finish 是结束原因，只在 StreamDone 事件上给出。取值见 FinishLength 等常量；
+	// 推理服务没有给出结束原因时为空。
+	Finish string
 }
+
+// 结束原因（finish_reason）的取值。推理服务之间不完全一致，判断时只依赖 FinishLength，
+// 其他值原样透传，这里列出的是最常见的几种。
+const (
+	// FinishStop 表示模型自己认为回复已经完整。
+	FinishStop = "stop"
+	// FinishToolCalls 表示模型要求调用工具，停下来等结果。
+	FinishToolCalls = "tool_calls"
+	// FinishLength 表示回复因为达到输出长度上限而被截断，内容不完整。
+	FinishLength = "length"
+	// FinishContentFilter 表示回复被内容过滤截断。
+	FinishContentFilter = "content_filter"
+)
 
 // Provider 是推理服务的统一接口。
 //
@@ -131,6 +148,46 @@ func (e *HTTPError) Error() string {
 
 // ErrContextCanceled 表示请求被调用方取消。
 var ErrContextCanceled = errors.New("llm: 请求被取消")
+
+// ErrContextOverflow 表示发给模型的内容超过了它的上下文窗口，推理服务拒绝处理。
+//
+// 正常情况下主循环按期压缩对话，不会走到这一步。它出现在估算偏小、或配置的窗口比模型实际的大时，
+// 主循环据此先压缩对话再重试一次。
+var ErrContextOverflow = errors.New("llm: 对话超出了模型的上下文窗口")
+
+// IsContextOverflow 判断一次失败的请求是否是因为对话超出了模型的上下文窗口。
+func IsContextOverflow(err error) bool { return errors.Is(err, ErrContextOverflow) }
+
+// overflowMarkers 是各家推理服务在输入超过上下文窗口时，错误信息里常见的写法。
+// 不同服务的错误码不统一，只能按错误文字判断。
+var overflowMarkers = []string{
+	"context_length_exceeded",
+	"context length",
+	"context window",
+	"context is too long",
+	"longest-context",
+	"prompt is too long",
+	"too many tokens",
+	"input is too long",
+}
+
+// overflowError 把一次失败包装成"对话超出上下文窗口"的错误。失败信息里没有相关字样时返回 nil。
+func overflowError(err error, detail string) error {
+	if err == nil || !looksLikeOverflow(err.Error()+" "+detail) {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrContextOverflow, err)
+}
+
+func looksLikeOverflow(text string) bool {
+	text = strings.ToLower(text)
+	for _, m := range overflowMarkers {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
 
 // IsRetryable 判断一次失败的请求是否值得重发。
 //
