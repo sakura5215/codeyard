@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -59,11 +60,11 @@ func (h *hub) notify(taskID string) {
 	}
 }
 
-// FollowEvents 读消息队列里的进度事件，通知正在等待的连接。一直运行到 ctx 被取消。
+// FollowQueue 读消息队列里的进度事件，通知正在等待的调用方。一直运行到 ctx 被取消。
 //
-// 这条路只负责"快"：事件一到达就提醒连接。即使消息队列暂时读不到事件
-// （比如接入层有多个实例、分区被别的实例读走），连接也会定时去数据库里补取，不会漏。
-func (s *Server) FollowEvents(ctx context.Context, brokers []string) error {
+// 这条路只负责"快"：事件一到达就提醒正在跟随的调用方。即使消息队列暂时读不到事件
+// （比如接入层有多个实例、分区被别的实例读走），调用方也会定时从数据库里补取，不会漏。
+func (s *Server) FollowQueue(ctx context.Context, brokers []string) error {
 	c, err := queue.NewLiveConsumer(brokers, queue.InstanceGroup("codeyard-gateway"), "codeyard-gateway")
 	if err != nil {
 		return err
@@ -80,21 +81,99 @@ func (s *Server) FollowEvents(ctx context.Context, brokers []string) error {
 	}), queue.ConsumeOptions{Logger: s.log})
 }
 
+// FollowOptions 是跟随进度事件时两个传输层各自的输出方式。
+type FollowOptions struct {
+	// Send 输出一条事件。返回错误表示调用方已经断开，不再接收事件。
+	Send func(store.TaskEvent) error
+	// Idle 每 15 秒没有事件可发时调用一次，可以不设。返回错误表示调用方已经断开。
+	// 服务器推送用它发一行注释，让中间的代理和负载均衡器知道这条连接还在用；
+	// gRPC 连接靠 HTTP/2 自己的保活机制，不需要它。
+	Idle func() error
+}
+
+// idleInterval 是两次 Idle 调用之间的间隔。
+const idleInterval = 15 * time.Second
+
+// FollowEvents 把一个任务的进度事件按序号依次交给调用方。
+//
+// after 是调用方已经收到的最后一个序号，从它的下一号开始。每一条进度事件都先存进数据库，
+// 这里按序号从数据库里读取；消息队列里收到新事件时立刻来取一次（快），没有通知时每秒取一次（不漏）。
+// 数据库暂时读不到事件时不中断，等下一次再取。
+//
+// 任务已经结束、现有的事件也都发完之后正常返回——调用方据此知道后面不会再有事件。
+// 输出返回错误（调用方已经断开）或 ctx 结束时，返回那个错误。
+//
+// 输出只在这一个方法里被调用，调用它的传输层不需要考虑并发。
+func (s *Server) FollowEvents(ctx context.Context, taskID store.ID, after int, opts FollowOptions) error {
+	notify, unsubscribe := s.hub.subscribe(string(taskID))
+	defer unsubscribe()
+	t, err := s.st.GetTask(ctx, taskID)
+	if err != nil {
+		return InternalError(err)
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var idle <-chan time.Time
+	if opts.Idle != nil {
+		t := time.NewTicker(idleInterval)
+		defer t.Stop()
+		idle = t.C
+	}
+
+	last := after
+	for {
+		// 从数据库里取出还没发过的事件，按序号发出。
+		const limit = 500
+		batch, err := s.st.ReplayEvents(ctx, taskID, last, limit)
+		if err != nil {
+			// 数据库暂时不可用：不立即断开，等下一次再试。
+			s.log.WarnContext(ctx, "读取进度事件失败", "task", taskID, "err", err)
+			batch = nil
+		}
+		for _, ev := range batch {
+			if err := opts.Send(ev); err != nil {
+				return err
+			}
+			last = ev.Seq
+		}
+		// 任务已经结束、现有的事件也都发完了：调用方不会再收到事件。
+		if len(batch) < limit && t.Status.Terminal() {
+			return nil
+		}
+		// 还没结束，或者数据库读失败过：等消息队列的通知或下一次定时检查。
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-notify:
+		case <-ticker.C:
+			// 定时刷新任务状态：任务结束时没有别的事件通知这里。
+			if fresh, err := s.st.GetTask(ctx, taskID); err == nil {
+				t = fresh
+			}
+		case <-idle:
+			if err := opts.Idle(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // taskEvents 以服务器推送的方式输出一个任务的进度事件。
 //
 // 调用方带上 after 参数，表示它已经收到了第几号事件，接口从下一号开始发。
 // 每条消息的 id 字段是事件序号，断线重连时把它作为 after 传回来就能接着收，不重复也不遗漏。
-// 任务结束、且事件全部发完之后，连接由服务端关闭。
+// 任务结束、且事件全部发完之后，发出一条 done 事件，然后连接由服务端关闭。
 func (s *Server) taskEvents(c *gin.Context) {
-	t, ok := s.ownTask(c)
-	if !ok {
+	taskID := store.ID(c.Param("id"))
+	if _, err := s.ownTask(c.Request.Context(), currentTenant(c), taskID); err != nil {
+		respondError(c, err)
 		return
 	}
 	after := 0
 	if raw := c.Query("after"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
-			badRequest(c, "after 必须是非负整数")
+			respondError(c, ErrBadRequest("after 必须是非负整数"))
 			return
 		}
 		after = v
@@ -102,7 +181,7 @@ func (s *Server) taskEvents(c *gin.Context) {
 	w := c.Writer
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		abort(c, 500, "internal", "当前连接不支持服务器推送")
+		respondError(c, InternalError(errors.New("当前连接不支持服务器推送")))
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -110,53 +189,34 @@ func (s *Server) taskEvents(c *gin.Context) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	notify, unsubscribe := s.hub.subscribe(string(t.ID))
-	defer unsubscribe()
-	ctx := c.Request.Context()
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	last := after
-	for {
-		// 从数据库里取出还没发过的事件，按序号发出。
-		const limit = 500
-		batch, err := s.st.ReplayEvents(ctx, t.ID, last, limit)
-		if err != nil {
-			// 数据库暂时不可用：不立即断开，等下一次再试。
-			s.log.WarnContext(ctx, "读取进度事件失败", "task", t.ID, "err", err)
-			batch = nil
-		}
-		for _, ev := range batch {
+	err := s.FollowEvents(c.Request.Context(), taskID, after, FollowOptions{
+		Send: func(ev store.TaskEvent) error {
 			if !writeEvent(w, ev, flusher) {
-				return
+				// 调用方已经断开。
+				return errClientGone
 			}
-			last = ev.Seq
-		}
-		// 任务已经结束、现有的事件也都发完了：告诉调用方没有更多事件了，然后关闭连接。
-		if len(batch) < limit && t.Status.Terminal() {
-			fmt.Fprint(w, "event: done\ndata: {}\n\n")
-			flusher.Flush()
-			return
-		}
-		// 还没结束，或者数据库读失败过：等消息队列的通知或下一次定时检查。
-		select {
-		case <-ctx.Done():
-			return
-		case <-notify:
-		case <-ticker.C:
-			// 定时刷新任务状态：任务结束时没有别的事件通知这里。
-			if fresh, err := s.st.GetTask(ctx, t.ID); err == nil {
-				t = fresh
+			return nil
+		},
+		Idle: func() error {
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return errClientGone
 			}
-		case <-heartbeat.C:
-			// 发一行注释，让中间的代理和负载均衡器知道这条连接还在用。
-			fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
-		}
+			return nil
+		},
+	})
+	if err == nil {
+		fmt.Fprint(w, "event: done\ndata: {}\n\n")
+		flusher.Flush()
+		return
+	}
+	if !errors.Is(err, errClientGone) && !errors.Is(err, context.Canceled) {
+		s.log.WarnContext(c.Request.Context(), "进度事件流中断", "task", taskID, "err", err)
 	}
 }
+
+// errClientGone 表示调用方已经断开，事件不用再发了。
+var errClientGone = errors.New("调用方已经断开")
 
 // writeEvent 按服务器推送的格式写出一条事件。
 func writeEvent(w gin.ResponseWriter, ev store.TaskEvent, flusher http.Flusher) bool {

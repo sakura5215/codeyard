@@ -1,4 +1,4 @@
-// Package api 是接入层：对外的 HTTP 接口、鉴权、进度推送。
+// Package api 是接入层：对外的接口、鉴权、进度推送。
 //
 // 接入层自己不执行任务，它做四件事：
 //   - 受理任务：校验请求、确认租户还有额度、写入任务表、发任务通知。
@@ -8,6 +8,10 @@
 //
 // 进度事件有两条来路：消息队列（快，用于实时推送）和数据库里的短期缓存（全，用于补发）。
 // 两条路都通向同一个出口，调用方不需要区分事件是从哪条路来的。
+//
+// 接口有两种传输方式：HTTP（本包的 Router）和 gRPC（grpcapi 包）。两种传输共用这里的业务代码
+// （service.go、events.go 里的 FollowEvents）、鉴权和错误，所以行为完全相同；它们各自只做
+// "把请求翻译成业务调用"和"把结果翻译成自己的格式"。
 package api
 
 import (
@@ -181,14 +185,23 @@ func (s *Server) publishTask(ctx context.Context, taskID, tenantID store.ID) err
 }
 
 func (s *Server) health(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-	defer cancel()
-	if err := s.st.Ping(ctx); err != nil {
+	if err := s.Ping(c.Request.Context()); err != nil {
 		c.JSON(503, gin.H{"status": "down", "reason": "数据库不可用"})
 		return
 	}
 	c.JSON(200, gin.H{"status": "ok"})
 }
+
+// Ping 检查接入层能不能正常工作：数据库连得上就可以。
+// HTTP 的健康检查和 gRPC 的健康检查都用它。
+func (s *Server) Ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return s.st.Ping(ctx)
+}
+
+// AdminEnabled 表示平台配置了管理口令，管理接口可用。
+func (s *Server) AdminEnabled() bool { return s.admin != "" }
 
 func (s *Server) requestLog() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -204,7 +217,10 @@ func (s *Server) requestLog() gin.HandlerFunc {
 
 // 以下鉴权相关。
 
+// tenantKey 是租户标识在请求上下文里的键。
 const tenantKey = "codeyard.tenant"
+
+// 密钥在两种传输里的位置：HTTP 放在 Authorization 头里，gRPC 放在 authorization 元数据里，内容相同。
 
 // keyCache 缓存"密钥哈希 → 租户"，省掉每个请求查一次数据库。吊销最多延迟 ttl 生效。
 type keyCache struct {
@@ -242,29 +258,41 @@ func (k *keyCache) put(hash string, tenant store.ID) {
 	k.keys[hash] = keyCacheEntry{tenant: tenant, until: time.Now().Add(k.ttl)}
 }
 
+// Authenticate 用密钥找到租户。两种传输都调用它，共用同一份缓存。
+// 密钥为空或者无效时返回 unauthorized。
+func (s *Server) Authenticate(ctx context.Context, secret string) (store.ID, error) {
+	if secret == "" {
+		return "", ErrUnauthorized("缺少调用凭据：请带上 Bearer 密钥")
+	}
+	sum := sha256.Sum256([]byte(secret))
+	hash := hex.EncodeToString(sum[:])
+	tenant, ok := s.keys.get(hash)
+	if !ok {
+		var err error
+		tenant, err = s.st.TenantForKey(ctx, secret)
+		if err != nil {
+			if errors.Is(err, store.ErrBadKey) {
+				return "", ErrUnauthorized("调用凭据无效")
+			}
+			return "", InternalError(err)
+		}
+		s.keys.put(hash, tenant)
+	}
+	return tenant, nil
+}
+
+// CheckAdmin 判断管理口令是否正确。平台没有配置管理口令时，管理接口全部关闭，任何口令都不通过。
+func (s *Server) CheckAdmin(token string) bool {
+	return s.admin != "" && subtleEqual(token, s.admin)
+}
+
 // authenticate 从请求头里取出密钥，找到租户，放进请求上下文。
 func (s *Server) authenticate() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		secret := bearerToken(c.GetHeader("Authorization"))
-		if secret == "" {
-			abort(c, 401, "unauthorized", "缺少调用凭据：请在 Authorization 头里带上 Bearer 密钥")
+		tenant, err := s.Authenticate(c.Request.Context(), BearerToken(c.GetHeader("Authorization")))
+		if err != nil {
+			respondError(c, err)
 			return
-		}
-		sum := sha256.Sum256([]byte(secret))
-		hash := hex.EncodeToString(sum[:])
-		tenant, ok := s.keys.get(hash)
-		if !ok {
-			var err error
-			tenant, err = s.st.TenantForKey(c.Request.Context(), secret)
-			if err != nil {
-				if errors.Is(err, store.ErrBadKey) {
-					abort(c, 401, "unauthorized", "调用凭据无效")
-					return
-				}
-				abort(c, 500, "internal", "查询调用凭据失败")
-				return
-			}
-			s.keys.put(hash, tenant)
 		}
 		c.Set(tenantKey, tenant)
 		c.Next()
@@ -273,11 +301,11 @@ func (s *Server) authenticate() gin.HandlerFunc {
 
 func (s *Server) adminAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if subtleEqual(c.GetHeader("X-Admin-Token"), s.admin) {
+		if s.CheckAdmin(c.GetHeader("X-Admin-Token")) {
 			c.Next()
 			return
 		}
-		abort(c, 401, "unauthorized", "管理口令无效")
+		respondError(c, ErrUnauthorized("管理口令无效"))
 	}
 }
 
@@ -293,8 +321,8 @@ func subtleEqual(a, b string) bool {
 	return v == 0
 }
 
-// bearerToken 从 "Bearer xxx" 里取出密钥。
-func bearerToken(header string) string {
+// BearerToken 从 "Bearer xxx" 里取出密钥。
+func BearerToken(header string) string {
 	header = strings.TrimSpace(header)
 	if len(header) < 7 || !strings.EqualFold(header[:7], "bearer ") {
 		return ""
@@ -308,16 +336,16 @@ func currentTenant(c *gin.Context) store.ID {
 	return t
 }
 
-// abort 统一错误返回格式：{"error":{"code":"...","message":"..."}}
-func abort(c *gin.Context, status int, code, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": code, "message": message}})
-}
-
-func badRequest(c *gin.Context, message string) {
-	abort(c, 400, "bad_request", message)
-}
-
-func internalError(c *gin.Context, err error) {
-	c.Error(err)
-	abort(c, 500, "internal", "服务内部错误")
+// respondError 按统一的格式回答错误：{"error":{"code":"...","message":"..."}}。
+// 内部错误的原因只写日志，不返回给调用方。
+func respondError(c *gin.Context, err error) {
+	var e *Error
+	if !errors.As(err, &e) {
+		e = InternalError(err)
+	}
+	if e.Status >= 500 {
+		c.Error(e.Cause())
+		slog.ErrorContext(c.Request.Context(), "接口内部错误", "method", c.Request.Method, "path", c.Request.URL.Path, "err", e.Cause())
+	}
+	c.AbortWithStatusJSON(e.Status, gin.H{"error": gin.H{"code": e.Code, "message": e.Message}})
 }

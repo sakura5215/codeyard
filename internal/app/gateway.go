@@ -48,7 +48,7 @@ func Gateway(ctx context.Context) error {
 	defer stopFollow()
 	go func() {
 		for followCtx.Err() == nil {
-			if err := srv.FollowEvents(followCtx, brokers); err != nil && followCtx.Err() == nil {
+			if err := srv.FollowQueue(followCtx, brokers); err != nil && followCtx.Err() == nil {
 				log.Error("读取进度事件失败，稍后重试", "err", err)
 				select {
 				case <-time.After(3 * time.Second):
