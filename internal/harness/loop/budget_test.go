@@ -58,10 +58,7 @@ func TestBudgetCheckRunsBeforeEachRequest(t *testing.T) {
 				return tc.err
 			})
 			h := New(Config{Model: "fake"}, fake, testRegistry(t), sink, opts)
-			sess, err := session.Open(t.TempDir(), "task")
-			if err != nil {
-				t.Fatal(err)
-			}
+			sess := session.NewMemLog("task")
 			defer sess.Close()
 			res, err := h.Start(ctx, "task", sess, testWorkspace(t), startPayload)
 			if err != nil {
@@ -109,10 +106,7 @@ func TestCompactionIsBudgeted(t *testing.T) {
 		return nil
 	})
 	h := New(Config{Model: "fake", ContextWindow: 400}, fake, testRegistry(t), sink, opts)
-	sess, err := session.Open(t.TempDir(), "task")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("task")
 	defer sess.Close()
 	res, err := h.Start(ctx, "task", sess, testWorkspace(t), startPayload)
 	if err != nil {

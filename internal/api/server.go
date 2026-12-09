@@ -42,9 +42,6 @@ type Config struct {
 	StaleQueuedAfter time.Duration
 	// EventRetention 是进度事件在数据库里的保留时间。
 	EventRetention time.Duration
-	// SessionRoot 是会话日志的目录，要和 worker 的 SESSION_ROOT 是同一个目录（多台机器时是共享目录）。
-	// 为空时查询会话的接口不返回对话记录。
-	SessionRoot string
 }
 
 func (c Config) withDefaults() Config {
@@ -98,6 +95,9 @@ func New(st *store.Store, prod Publisher, cfg Config, log *slog.Logger) *Server 
 func (s *Server) Router() *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery(), s.requestLog())
+	// 探活只看进程在不在：数据库临时不可用时不应该让部署环境把进程重启一遍，重启解决不了这个问题。
+	// 要不要把请求转给这个进程（就绪）由下面的 /healthz 决定，它检查数据库。
+	r.GET("/livez", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	r.GET("/healthz", s.health)
 	v1 := r.Group("/v1", s.authenticate())
 	v1.GET("/account", s.account)

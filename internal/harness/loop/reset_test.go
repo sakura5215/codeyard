@@ -14,10 +14,7 @@ import (
 // interruptedLog 模拟一份"上次运行中断"的日志：模型要求写文件，工具执行完之后进程退出。
 func interruptedLog(t *testing.T, taskID string) *session.Log {
 	t.Helper()
-	sess, err := session.Open(t.TempDir(), taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog(taskID)
 	for _, p := range []struct {
 		kind    session.Kind
 		payload any

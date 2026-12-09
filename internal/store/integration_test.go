@@ -28,7 +28,7 @@ func testStore(t *testing.T) *Store {
 }
 
 // allTables 是本包用到的全部表。每个测试开始时清空，让测试互不影响。
-var allTables = []string{"session_messages", "api_keys", "task_events", "usage_ledger", "tasks", "batches", "model_prices", "tenant_accounts", "tenants"}
+var allTables = []string{"session_records", "session_messages", "api_keys", "task_events", "usage_ledger", "tasks", "batches", "model_prices", "tenant_accounts", "tenants"}
 
 func cleanTables(t *testing.T, st *Store) {
 	t.Helper()

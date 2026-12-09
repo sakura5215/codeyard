@@ -23,8 +23,9 @@ func Gateway(ctx context.Context) error {
 	}
 	defer st.Close()
 
-	// 启动时确认三个主题都存在，不存在就创建。
-	if err := queue.EnsureTopics(brokers, queue.DefaultTopicSpecs, 1); err != nil {
+	// 启动时确认三个主题都存在，不存在就创建。副本数由 KAFKA_REPLICATION_FACTOR 指定（默认 1）：
+	// 消息队列有多个节点时设为 3，一份消息存三份，坏一个节点不丢数据。
+	if err := queue.EnsureTopics(brokers, queue.DefaultTopicSpecs, int16(envInt("KAFKA_REPLICATION_FACTOR", 1))); err != nil {
 		return err
 	}
 	prod, err := queue.NewProducer(brokers, "codeyard-gateway")
@@ -39,8 +40,6 @@ func Gateway(ctx context.Context) error {
 		DefaultMaxRuntimeSec: envSeconds("DEFAULT_MAX_RUNTIME", 900),
 		AdminToken:           env("ADMIN_TOKEN", ""),
 		EventRetention:       24 * time.Hour,
-		// 查询会话时要读会话日志，它由 worker 写在 SESSION_ROOT 下。
-		SessionRoot: env("SESSION_ROOT", ""),
 	}, log)
 
 	// 进度事件的实时转发：读消息队列，通知正在等待的连接。连不上消息队列不影响接口启动，

@@ -24,10 +24,7 @@ func startRun(t *testing.T, provider llm.Provider, cfg Config, opts Options, sin
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 	h := New(cfg, provider, testRegistry(t), sink, opts)
-	sess, err := session.Open(t.TempDir(), "task-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("task-1")
 	t.Cleanup(func() { sess.Close() })
 	ws := testWorkspace(t)
 	res, err := h.Start(context.Background(), "task-1", sess, ws, startPayload)

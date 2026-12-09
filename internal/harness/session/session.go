@@ -1,26 +1,25 @@
 // Package session 是任务会话的事件日志，也是断点恢复的唯一依据。
 //
-// 日志只追加：任务里的每一步（用户指令、模型回复、工具结果、上下文压缩、运行结束）都按顺序记一行。
+// 日志只追加：任务里的每一步（用户指令、模型回复、工具结果、上下文压缩、运行结束）都按顺序记一条。
 // 进程重启后，从日志重放出对话内容，任务从断点继续。
 //
 // 两条规则：
 //   - 进入模型上下文的内容必须已经写进日志。这样重启后重放出来的内容，
 //     一定和模型上次看到的一致。
-//   - 每条记录产生后立即写入并刷到磁盘，不等这一轮结束。进程在任何时刻崩溃，
+//   - 每条记录产生后立即保存，不等这一轮结束。进程在任何时刻崩溃，
 //     已经发生的事都已经在日志里，重启后最多重做正在做的那一步。
+//
+// 日志由 Store 保存。平台把它存进数据库：接入层有多个副本、执行器有多台，
+// 它们都要能读到同一个会话，数据库是它们共用的地方。
 //
 // 除了恢复任务，日志还记录了每一轮的 token 用量、上下文大小和工具结果的规模，
 // 用来事后衡量一个任务的质量和 token 效率（见 Analyze）。
 package session
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -158,80 +157,42 @@ type RunEndPayload struct {
 	Took time.Duration `json:"took"`
 }
 
-// Log 是一个会话的日志，存放在一个文件里，每行一条 JSON。
-// 一个会话里可以先后有多个任务（用户接着上一次的结果继续提要求），它们都写进同一份日志。
+// Store 保存会话日志的记录。一个 Store 对应一个会话。
+type Store interface {
+	// Append 写入一条记录。返回时这条记录已经可靠地保存，进程崩溃也不会丢失。
+	Append(ctx context.Context, e Entry) error
+	// Entries 返回这个会话的全部记录，按序号排列。还没有记录时返回空列表。
+	Entries(ctx context.Context) ([]Entry, error)
+}
+
+// Log 是一个会话的日志。一个会话里可以先后有多个任务（用户接着上一次的结果继续提要求），
+// 它们的记录按顺序写进同一份日志。
+//
+// 记录由 Store 保存（数据库，或者测试用的内存实现）。日志打开时把已有的记录读进内存，
+// 之后每写入一条也同时留在内存里，所以读取记录不再访问 Store。
 type Log struct {
-	mu     sync.Mutex
-	path   string
-	file   *os.File
+	mu      sync.Mutex
+	store   Store
+	entries []Entry
+	// next 是最后一条记录的序号，下一条是 next+1。
 	next   uint64
 	closed bool
 }
 
-// LogName 是日志文件名。
-const LogName = "session.jsonl"
-
-// Open 打开一个会话的日志，文件不存在时创建。
-//
-// 如果文件末尾有写了一半的行（进程在写入途中崩溃留下的），会把这部分去掉，
-// 只保留完整的记录。
-func Open(rootDir, taskID string) (*Log, error) {
-	dir := filepath.Join(rootDir, taskID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("session: 创建目录: %w", err)
-	}
-	path := filepath.Join(dir, LogName)
-	next, err := repair(path)
+// Open 打开一个会话的日志，读出已有的记录。还没有记录时是一个空的日志。
+func Open(ctx context.Context, store Store) (*Log, error) {
+	entries, err := store.Entries(ctx)
 	if err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("session: 打开 %s: %w", path, err)
-	}
-	return &Log{path: path, file: file, next: next}, nil
-}
-
-// repair 扫描已有的日志，返回下一个序号，并去掉末尾不完整的行。
-func repair(path string) (uint64, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("session: 读取 %s: %w", path, err)
+		return nil, fmt.Errorf("session: 读取会话日志: %w", err)
 	}
 	var next uint64
-	valid := 0
-	rest := data
-	for len(rest) > 0 {
-		nl := bytes.IndexByte(rest, '\n')
-		if nl < 0 {
-			break
-		}
-		var e Entry
-		if err := json.Unmarshal(rest[:nl], &e); err != nil {
-			break
-		}
-		if e.Seq > next {
-			next = e.Seq
-		}
-		valid += nl + 1
-		rest = rest[nl+1:]
+	if len(entries) > 0 {
+		next = entries[len(entries)-1].Seq
 	}
-	if valid < len(data) {
-		if err := os.WriteFile(path, data[:valid], 0o644); err != nil {
-			return 0, fmt.Errorf("session: 去掉 %s 末尾不完整的记录: %w", path, err)
-		}
-	}
-	return next, nil
+	return &Log{store: store, entries: entries, next: next}, nil
 }
 
-// Path 返回日志文件路径。
-func (l *Log) Path() string { return l.path }
-
-// Append 追加一条记录。它把记录写入文件并刷到磁盘之后才返回，
-// 所以返回时这条记录已经不会因为进程崩溃而丢失。
+// Append 追加一条记录。它把记录可靠地保存之后才返回，所以返回时这条记录已经不会因为进程崩溃而丢失。
 func (l *Log) Append(ctx context.Context, kind Kind, payload any) (Entry, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -246,23 +207,11 @@ func (l *Log) Append(ctx context.Context, kind Kind, payload any) (Entry, error)
 		return Entry{}, err
 	}
 	e := Entry{Seq: l.next + 1, At: time.Now(), Kind: kind, Payload: raw}
-	line, err := json.Marshal(e)
-	if err != nil {
-		return Entry{}, fmt.Errorf("session: 序列化记录: %w", err)
+	if err := l.store.Append(ctx, e); err != nil {
+		return Entry{}, fmt.Errorf("session: 写入 %s 记录: %w", kind, err)
 	}
-	offset, err := l.file.Seek(0, os.SEEK_END)
-	if err != nil {
-		return Entry{}, fmt.Errorf("session: 定位文件末尾: %w", err)
-	}
-	if _, err := l.file.Write(append(line, '\n')); err != nil {
-		// 写了一部分就失败时尽量退回去；即使退不掉，下次打开时也会去掉不完整的行。
-		_ = l.file.Truncate(offset)
-		return Entry{}, fmt.Errorf("session: 写入记录: %w", err)
-	}
-	if err := l.file.Sync(); err != nil {
-		return Entry{}, fmt.Errorf("session: 把记录刷到磁盘: %w", err)
-	}
-	l.next++
+	l.entries = append(l.entries, e)
+	l.next = e.Seq
 	return e, nil
 }
 
@@ -270,34 +219,7 @@ func (l *Log) Append(ctx context.Context, kind Kind, payload any) (Entry, error)
 func (l *Log) Entries() ([]Entry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	data, err := os.ReadFile(l.path)
-	if err != nil {
-		return nil, fmt.Errorf("session: 读取 %s: %w", l.path, err)
-	}
-	return parseEntries(data)
-}
-
-// parseEntries 把日志文件的内容解析成记录。
-//
-// 最后一行可能只写了一半：别的进程正在往日志里追加，读的时候恰好读到中间。
-// 不完整的最后一行跳过不读，前面完整的记录照常返回。
-func parseEntries(data []byte) ([]Entry, error) {
-	var entries []Entry
-	lines := bytes.Split(data, []byte("\n"))
-	for i, line := range lines {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			if i == len(lines)-1 {
-				break
-			}
-			return nil, fmt.Errorf("session: 日志第 %d 条记录损坏: %w", len(entries)+1, err)
-		}
-		entries = append(entries, e)
-	}
-	return entries, nil
+	return append([]Entry(nil), l.entries...), nil
 }
 
 // LastSeq 返回最后一条记录的序号，日志为空时返回 0。
@@ -307,13 +229,10 @@ func (l *Log) LastSeq() uint64 {
 	return l.next
 }
 
-// Close 关闭日志文件。
+// Close 关闭日志，之后不能再写入。
 func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed {
-		return nil
-	}
 	l.closed = true
-	return l.file.Close()
+	return nil
 }

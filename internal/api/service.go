@@ -380,10 +380,9 @@ func (s *Server) GetSession(ctx context.Context, tenant, sessionID store.ID) (Se
 		}
 	}
 	view := SessionView{ID: anchor.SessionID, Tasks: tasksToViews(tasks), CanContinue: !busy}
-	if s.cfg.SessionRoot != "" {
-		if view.Messages, err = session.ReadTranscript(s.cfg.SessionRoot, string(anchor.SessionID)); err != nil {
-			return SessionView{}, InternalError(err)
-		}
+	// 对话记录从会话日志整理出来。日志存在数据库里，所以接入层的任何一个副本都能读到。
+	if view.Messages, err = session.ReadTranscript(ctx, s.st, string(anchor.SessionID)); err != nil {
+		return SessionView{}, InternalError(err)
 	}
 	// 还没交给模型的用户消息：它们已经收到，正在运行的任务会在下一轮请求模型之前读取。
 	pending, err := s.st.ListPendingMessages(ctx, anchor.SessionID)

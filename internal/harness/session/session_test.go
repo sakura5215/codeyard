@@ -2,8 +2,6 @@ package session
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,11 +11,7 @@ import (
 
 func TestAppendAndReplay(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
-	log, err := Open(root, "task-1")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
+	log := NewMemLog("task-1")
 	if _, err := log.Append(ctx, KindStart, StartPayload{Instruction: "fix the bug", Model: "qwen"}); err != nil {
 		t.Fatal(err)
 	}
@@ -98,31 +92,44 @@ func TestReplayReportsPendingAndCompaction(t *testing.T) {
 	}
 }
 
-func TestOpenTruncatesTornTail(t *testing.T) {
-	root := t.TempDir()
-	log, err := Open(root, "task-2")
+func TestOpenReadsWhatWasAppended(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemStore().Log("task-2")
+	log, err := Open(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	log.Append(context.Background(), KindUserMessage, UserMessagePayload{Content: "one"})
+	if _, err := log.Append(ctx, KindUserMessage, UserMessagePayload{Content: "one"}); err != nil {
+		t.Fatal(err)
+	}
 	log.Close()
-	path := filepath.Join(root, "task-2", LogName)
-	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
-	f.WriteString(`{"seq":2,"kind":"assistant_mess`)
-	f.Close()
 
-	log, err = Open(root, "task-2")
+	// 重新打开：已有的记录读出来，序号接着往下排。
+	log, err = Open(ctx, store)
 	if err != nil {
 		t.Fatalf("重新打开: %v", err)
 	}
 	defer log.Close()
 	entries, err := log.Entries()
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("不完整的行应被去掉，实际 %d 条: %v", len(entries), err)
+		t.Fatalf("应读到已有的一条记录，实际 %d 条: %v", len(entries), err)
 	}
-	e, err := log.Append(context.Background(), KindUserMessage, UserMessagePayload{Content: "two"})
+	e, err := log.Append(ctx, KindUserMessage, UserMessagePayload{Content: "two"})
 	if err != nil || e.Seq != 2 {
-		t.Errorf("去掉损坏的行后序号应接着往下排: %+v %v", e, err)
+		t.Errorf("序号应接着往下排: %+v %v", e, err)
+	}
+	entries, _ = log.Entries()
+	if len(entries) != 2 || entries[1].Seq != 2 {
+		t.Errorf("写入的记录应留在日志里: %+v", entries)
+	}
+}
+
+// 关闭之后不能再写：任务结束时主循环靠它发现日志已经不可用。
+func TestClosedLogRejectsAppend(t *testing.T) {
+	log := NewMemLog("task-3")
+	log.Close()
+	if _, err := log.Append(context.Background(), KindUserMessage, UserMessagePayload{Content: "x"}); err == nil {
+		t.Errorf("日志关闭后写入应报错")
 	}
 }
 
@@ -206,13 +213,9 @@ func TestStateCompleted(t *testing.T) {
 	_ = final
 }
 
-// BenchmarkAppend 衡量逐条落盘的开销：每次调用都写入一行并把数据刷到磁盘。
+// BenchmarkAppend 衡量追加一条记录的开销（内存存储；数据库存储的开销见 store 的测试）。
 func BenchmarkAppend(b *testing.B) {
-	dir := b.TempDir()
-	log, err := Open(dir, "bench")
-	if err != nil {
-		b.Fatal(err)
-	}
+	log := NewMemLog("bench")
 	defer log.Close()
 	ctx := context.Background()
 	payload := ToolResultPayload{CallID: "c", Name: "read_file", Output: strings.Repeat("x", 2000)}

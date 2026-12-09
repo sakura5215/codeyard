@@ -96,10 +96,7 @@ func TestMessageQueuedBeforeStartReachesFirstRequest(t *testing.T) {
 	inbox := &memInbox{}
 	inbox.Push("m1", "顺便加一个 README")
 	h := New(Config{Model: "fake"}, fake, testRegistry(t), sink, Options{Logger: slog.New(slog.DiscardHandler), Inbox: inbox})
-	sess, err := session.Open(t.TempDir(), "session")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("session")
 	defer sess.Close()
 	res, err := h.Start(ctx, "task", sess, testWorkspace(t), startPayload)
 	if err != nil || res.Status != StatusCompleted {
@@ -136,10 +133,7 @@ func TestMessageArrivingMidTurnIsDeliveredBeforeNextRequest(t *testing.T) {
 		}
 	}
 	var ackedAfterLog bool
-	sess, err := session.Open(t.TempDir(), "session")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("session")
 	defer sess.Close()
 	inbox.onAck = func(ids []string) {
 		entries, _ := sess.Entries()
@@ -317,10 +311,7 @@ func TestEndEventsSayWhatHappened(t *testing.T) {
 
 func sessionLog(t *testing.T, name string) *session.Log {
 	t.Helper()
-	sess, err := session.Open(t.TempDir(), name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog(name)
 	t.Cleanup(func() { sess.Close() })
 	return sess
 }

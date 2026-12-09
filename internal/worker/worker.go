@@ -39,8 +39,6 @@ type Config struct {
 	KafkaBrokers []string
 	// Concurrency 是同一时刻最多执行多少个任务。
 	Concurrency int
-	// SessionRoot 是存放会话日志的目录。
-	SessionRoot string
 	// TouchEvery 是任务运行期间更新任务时间的间隔。
 	TouchEvery time.Duration
 	// StuckAfter 是运行中的任务多久没有更新，就认为执行它的 worker 已经失联。
@@ -79,9 +77,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Concurrency <= 0 {
 		c.Concurrency = 4
-	}
-	if c.SessionRoot == "" {
-		c.SessionRoot = "./data/sessions"
 	}
 	if c.TouchEvery <= 0 {
 		c.TouchEvery = 15 * time.Second
@@ -354,7 +349,7 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 		}
 	}()
 
-	sess, err := session.Open(w.cfg.SessionRoot, string(sessionID))
+	sess, err := session.Open(ctx, w.st.Log(string(sessionID)))
 	if err != nil {
 		return fail("打开会话日志失败: %v", err)
 	}

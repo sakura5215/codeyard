@@ -1,9 +1,8 @@
 package session
 
 import (
+	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/sakura5215/codeyard/internal/llm"
@@ -85,19 +84,17 @@ func Transcript(entries []Entry) ([]Message, error) {
 	return out, nil
 }
 
+// Entries 是日志里的全部记录。Logs 把它们按会话分开保存；读取一个会话时用它的标识取。
+type Logs interface {
+	// Log 返回一个会话的日志存储。
+	Log(sessionID string) Store
+}
+
 // ReadTranscript 读取一个会话的日志并整理成对话记录。日志还没有任何记录时返回空列表。
-func ReadTranscript(rootDir, sessionID string) ([]Message, error) {
-	path := filepath.Join(rootDir, sessionID, LogName)
-	data, err := os.ReadFile(path)
+func ReadTranscript(ctx context.Context, logs Logs, sessionID string) ([]Message, error) {
+	entries, err := logs.Log(sessionID).Entries(ctx)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("session: 读取 %s: %w", path, err)
-	}
-	entries, err := parseEntries(data)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("session: 读取会话 %s 的日志: %w", sessionID, err)
 	}
 	return Transcript(entries)
 }

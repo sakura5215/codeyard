@@ -16,8 +16,8 @@ import (
 // 本文件验证"用户接着上一次的结果继续提要求"：之前的对话和文件都要接上，模型不能从头再来。
 
 // runQuotaOut 跑一个因额度用尽而停下的任务：模型要求写文件，工具执行完之后第二次请求发不出去。
-// 它把任务的对话写进 root 下的会话日志，并在工作区里留下写好的文件。
-func runQuotaOut(t *testing.T, ctx context.Context, root string, ws sandbox.Workspace) {
+// 它把任务的对话写进 logs 里的会话 session-1，并在工作区里留下写好的文件。
+func runQuotaOut(t *testing.T, ctx context.Context, logs *session.MemStore, ws sandbox.Workspace) {
 	t.Helper()
 	fake := llmtest.New(
 		llmtest.Turn{ToolCalls: []llm.ToolCall{llmtest.Call("c1", "write_file", map[string]string{"path": "notes.txt", "content": "hello"})}},
@@ -34,7 +34,7 @@ func runQuotaOut(t *testing.T, ctx context.Context, root string, ws sandbox.Work
 			return ErrQuotaExhausted
 		}),
 	})
-	sess, err := session.Open(root, "session-1")
+	sess, err := session.Open(ctx, logs.Log("session-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,14 +52,14 @@ func runQuotaOut(t *testing.T, ctx context.Context, root string, ws sandbox.Work
 // 上一次写的文件还在，并且它知道上一次是为什么停下的。
 func TestContinuePicksUpWhereTheLastRunStopped(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	logs := session.NewMemStore()
 	backend := sandbox.NewLocalBackend(t.TempDir())
 	ws, err := backend.Prepare(ctx, "session-1", sandbox.WorkspaceSpec{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ws.Close(ctx) })
-	runQuotaOut(t, ctx, root, ws)
+	runQuotaOut(t, ctx, logs, ws)
 
 	// 上一次结束时工作区只是"结束运行"，文件保留着；下一个任务拿到的是同一个工作区。
 	if err := ws.Release(ctx); err != nil {
@@ -77,10 +77,7 @@ func TestContinuePicksUpWhereTheLastRunStopped(t *testing.T) {
 		t.Fatalf("上一次写的文件应还在: %v %q", err, data)
 	}
 
-	sess, err := session.Open(root, "session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess, _ := session.Open(ctx, logs.Log("session-1"))
 	defer sess.Close()
 	fake := llmtest.New(
 		llmtest.Turn{ToolCalls: []llm.ToolCall{llmtest.Call("c2", "read_file", map[string]string{"path": "notes.txt"})}},
@@ -180,10 +177,7 @@ func TestContinueAfterCompletedRunAddsNoStopNotice(t *testing.T) {
 // 会话还没有任何记录时不能"继续"，应当从头开始。
 func TestContinueRequiresExistingSession(t *testing.T) {
 	ctx := context.Background()
-	sess, err := session.Open(t.TempDir(), "session-3")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("session-3")
 	defer sess.Close()
 	h := New(Config{Model: "fake"}, llmtest.New(), testRegistry(t), nil, Options{Logger: slog.New(slog.DiscardHandler)})
 	if _, err := h.Continue(ctx, "task-1", sess, testWorkspace(t), session.StartPayload{Instruction: "继续", Model: "fake"}); err == nil {

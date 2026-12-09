@@ -82,6 +82,8 @@ type completionDetails struct {
 
 func main() {
 	port := flag.Int("port", 8001, "监听端口")
+	// 默认只接受本机的连接；部署在集群里时设为 0.0.0.0，让别的程序也能访问它。
+	host := flag.String("host", "127.0.0.1", "监听地址")
 	failTimes := flag.Int("fail-times", 0, "前几个请求返回 500，用来验证重试")
 	slow := flag.Duration("slow", 0, "每次响应前 artificially 等待的时间")
 	flag.Parse()
@@ -238,7 +240,7 @@ func main() {
 	http.HandleFunc("/v1/models", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"object":"list","data":[{"id":"fake-coder","object":"model"}]}`)
 	})
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	addr := fmt.Sprintf("%s:%d", *host, *port)
 	log.Printf("假推理服务已启动：http://%s/v1", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
 }

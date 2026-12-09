@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
 
+	"github.com/sakura5215/codeyard/internal/autoscaler"
 	"github.com/sakura5215/codeyard/internal/billing"
+	"github.com/sakura5215/codeyard/internal/health"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
 	"github.com/sakura5215/codeyard/internal/worker"
@@ -18,6 +22,8 @@ func Worker(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
+	// 没有对外接口的进程也提供一个健康检查接口，部署环境靠它判断这个进程的状态、要不要给它派活。
+	go serveHealth(ctx, log, st)
 
 	brokers := BrokerList()
 	prod, err := queue.NewProducer(brokers, "codeyard-worker")
@@ -34,7 +40,6 @@ func Worker(ctx context.Context) error {
 		ID:              env("WORKER_ID", ""),
 		KafkaBrokers:    brokers,
 		Concurrency:     envInt("WORKER_CONCURRENCY", 4),
-		SessionRoot:     env("SESSION_ROOT", "./data/sessions"),
 		WorkspaceTTL:    timeDuration("WORKSPACE_TTL", 24*3600),
 		ShutdownGrace:   timeDuration("SHUTDOWN_GRACE", 20),
 		LLMBaseURL:      env("LLM_BASE_URL", "http://127.0.0.1:8001/v1"),
@@ -56,6 +61,7 @@ func Billing(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
+	go serveHealth(ctx, log, st)
 	b := billing.New(billing.Config{
 		KafkaBrokers:   BrokerList(),
 		ReconcileEvery: timeDuration("RECONCILE_EVERY", 600),
@@ -66,4 +72,54 @@ func Billing(ctx context.Context) error {
 
 func timeDuration(key string, defSeconds int) time.Duration {
 	return time.Duration(envSeconds(key, defSeconds)) * time.Second
+}
+
+// Autoscaler 启动自动扩缩进程，一直运行到 ctx 被取消。
+//
+//	AUTOSCALE_TARGET                要调整的执行器 Deployment 的名字
+//	AUTOSCALE_MIN=1、AUTOSCALE_MAX=10  执行器数量的下限和上限
+//	AUTOSCALE_INTERVAL=15           多久检查一次（秒）
+//	AUTOSCALE_SCALE_DOWN_DELAY=60   任务量低于当前执行器数量多久之后才减少执行器（秒）
+//	AUTOSCALE_SCALE_DOWN_WINDOW=300 增加过执行器之后多久之内不减少（秒）
+//
+// 每个执行器同时执行的任务数与执行器的 WORKER_CONCURRENCY 相同。
+func Autoscaler(ctx context.Context) error {
+	log := Logger("autoscaler")
+	target := env("AUTOSCALE_TARGET", "")
+	if target == "" {
+		return errors.New("没有配置 AUTOSCALE_TARGET（要调整的执行器 Deployment 的名字）")
+	}
+	st, err := store.Open(ctx, RequireDSN(log))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	go serveHealth(ctx, log, st)
+
+	scaler, err := autoscaler.NewKubernetes(env("AUTOSCALE_NAMESPACE", ""), target)
+	if err != nil {
+		return err
+	}
+	counts := func(ctx context.Context) (int, int, error) {
+		queued, running, err := st.ActiveTasks(ctx)
+		return queued, running, err
+	}
+	opts := autoscaler.Options{
+		MinReplicas: int32(envInt("AUTOSCALE_MIN", 1)), MaxReplicas: int32(envInt("AUTOSCALE_MAX", 10)),
+		Concurrency: envInt("WORKER_CONCURRENCY", 4),
+		Interval:    timeDuration("AUTOSCALE_INTERVAL", 15), ScaleDownDelay: timeDuration("AUTOSCALE_SCALE_DOWN_DELAY", 60),
+		ScaleDownWindow: timeDuration("AUTOSCALE_SCALE_DOWN_WINDOW", 300),
+	}
+	log.Info("自动扩缩已启动", "target", target, "min", opts.MinReplicas, "max", opts.MaxReplicas, "concurrency", opts.Concurrency)
+	return autoscaler.Run(ctx, log, counts, scaler, opts)
+}
+
+// serveHealth 在 HEALTH_ADDR（默认 :9090，off 关闭）上提供健康检查接口：探活只看进程在不在，
+// 就绪看数据库连不连得上。进程退出时先变成"没准备好"。
+func serveHealth(ctx context.Context, log *slog.Logger, st *store.Store) {
+	if err := health.Serve(ctx, health.Options{
+		Addr: env("HEALTH_ADDR", ":9090"), Check: st.Ping, Log: log,
+	}); err != nil && ctx.Err() == nil {
+		log.Error("健康检查接口退出", "err", err)
+	}
 }

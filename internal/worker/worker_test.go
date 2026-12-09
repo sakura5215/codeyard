@@ -155,7 +155,7 @@ func newTestWorker(t *testing.T, st *store.Store, brokers []string, provider llm
 	}
 	t.Cleanup(func() { prod.Close() })
 	cfg := Config{
-		ID: "worker-test", KafkaBrokers: brokers, Concurrency: 2, SessionRoot: t.TempDir(),
+		ID: "worker-test", KafkaBrokers: brokers, Concurrency: 2,
 		TouchEvery: time.Second, StuckAfter: time.Hour, RepairEvery: 500 * time.Millisecond,
 		StaleQueuedAfter: time.Hour, SweepEvery: time.Hour, ShutdownGrace: time.Second,
 	}
@@ -346,7 +346,7 @@ func TestWorkerResumesInterruptedTask(t *testing.T) {
 	if _, ok, _ := st.ClaimTask(ctx, task.ID, "dead-worker"); !ok {
 		t.Fatal("领取应成功")
 	}
-	sess, err := session.Open(w.cfg.SessionRoot, string(task.ID))
+	sess, err := session.Open(ctx, st.Log(string(task.ID)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,12 +524,21 @@ func TestWorkerContinuesSessionAfterQuotaRunsOut(t *testing.T) {
 	if acc.Used != 448 {
 		t.Errorf("两次请求各扣 224: %+v", acc)
 	}
-	// 对话记录和工作区都按会话存放：新任务没有另开一份。
-	if _, err := os.Stat(filepath.Join(w.cfg.SessionRoot, string(task.ID), "session.jsonl")); err != nil {
+	// 对话记录按会话存放，新任务接在同一个会话的记录后面，没有另开一份。
+	if entries, err := st.Log(string(task.ID)).Entries(ctx); err != nil || len(entries) == 0 {
 		t.Errorf("会话日志应按会话存放: %v", err)
+	} else if starts := 0; true {
+		for _, e := range entries {
+			if e.Kind == session.KindStart {
+				starts++
+			}
+		}
+		if starts != 2 {
+			t.Errorf("会话里先后两个任务，应有两份开始记录，实际 %d", starts)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(w.cfg.SessionRoot, string(follow.ID))); !os.IsNotExist(err) {
-		t.Errorf("新任务不应另开一份对话记录")
+	if entries, err := st.Log(string(follow.ID)).Entries(ctx); err != nil || len(entries) != 0 {
+		t.Errorf("新任务不应另开一份对话记录: %d %v", len(entries), err)
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Errorf("任务结束后工作区应在保留期内: %v", err)
@@ -550,8 +559,8 @@ func TestWorkerContinuesSessionAfterQuotaRunsOut(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("超过保留期的工作区应被清理")
 	}
-	// 对话记录不清理：它很小，而且是这个会话全部经过的记录。
-	if _, err := os.Stat(filepath.Join(w.cfg.SessionRoot, string(task.ID), "session.jsonl")); err != nil {
+	// 对话记录不清理：它是这个会话全部经过的记录。
+	if entries, err := st.Log(string(task.ID)).Entries(ctx); err != nil || len(entries) == 0 {
 		t.Errorf("对话记录不应随工作区清理: %v", err)
 	}
 }
@@ -670,7 +679,7 @@ func TestWorkerEmitsEndEventWhenPreparationFails(t *testing.T) {
 	}
 	t.Cleanup(func() { prod.Close() })
 	w := New(Config{
-		ID: "worker-test", KafkaBrokers: brokers, Concurrency: 1, SessionRoot: t.TempDir(),
+		ID: "worker-test", KafkaBrokers: brokers, Concurrency: 1,
 		TouchEvery: time.Second, StuckAfter: time.Hour, RepairEvery: time.Hour, StaleQueuedAfter: time.Hour, SweepEvery: time.Hour,
 	}, st, prod, failingBackend{}, func(string) llm.Provider { return &scripted{} },
 		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))

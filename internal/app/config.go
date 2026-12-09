@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -16,10 +17,13 @@ import (
 // 环境变量：
 //
 //	MYSQL_DSN        数据库连接串，例如 root:sakura@tcp(127.0.0.1:3307)/codeyard?parseTime=true&charset=utf8mb4&loc=Local
+//	                 不写 MYSQL_DSN 时，改用分开的 MYSQL_HOST、MYSQL_USER、MYSQL_PASSWORD、MYSQL_DATABASE（部署在集群上时用这种写法）
 //	KAFKA_BROKERS    消息队列地址，多个用逗号分隔，例如 127.0.0.1:9092
 //	GATEWAY_ADDR     接入层 HTTP 接口监听地址，默认 :8080
 //	GRPC_ADDR        接入层 gRPC 接口监听地址，默认 :8081；设为 off 时不提供 gRPC 接口
 //	ADMIN_TOKEN      管理接口口令，为空时管理接口关闭
+//	KAFKA_REPLICATION_FACTOR=1  新建主题时每份消息存几个节点，消息队列有多个节点时设为 3
+//	HEALTH_ADDR=:9090            执行器、计费进程、自动扩缩的健康检查接口（探活 /healthz、就绪 /readyz），off 关闭
 //
 // 以下都有默认值：
 //
@@ -28,12 +32,11 @@ import (
 //	DEFAULT_MAX_RUNTIME=900       默认最长运行时间（秒）
 //	LLM_BASE_URL                  推理服务地址，例如 http://127.0.0.1:8001/v1
 //	LLM_API_KEY                   推理服务的密钥，可以为空
-//	SANDBOX=docker|local          worker 使用的沙箱后端，默认 docker；local 只用于开发，不做隔离
+//	SANDBOX=docker|kubernetes|local  worker 使用的沙箱后端，默认 docker；部署在集群上时用 kubernetes；local 只用于开发，不做隔离
 //	SANDBOX_IMAGE=codeyard-sandbox  任务镜像（docker build -t codeyard-sandbox deploy/sandbox）
 //	SANDBOX_CPUS、SANDBOX_MEMORY   每个任务容器的 CPU、内存上限，不设则不限制
 //	SANDBOX_USER                  任务容器运行所用的用户，形如 1000:1000；不设时用 worker 自己的用户
 //	SANDBOX_ROOT=./data/workspaces  工作区根目录
-//	SESSION_ROOT=./data/sessions    会话日志根目录（接入层查询会话时也要读它，多台机器时用共享目录）
 //	WORKSPACE_TTL=86400            任务结束后工作区保留的秒数，供用户接着上一次的结果继续；0 表示任务一结束就删除
 //	WORKER_CONCURRENCY=4          worker 同时执行的任务数
 //	CONTEXT_WINDOW=32000          模型上下文窗口
@@ -78,7 +81,31 @@ func BrokerList() []string {
 }
 
 // MySQLDSN 读取数据库连接串。没有配置时返回空串，由调用方决定是否报错。
-func MySQLDSN() string { return env("MYSQL_DSN", "") }
+//
+// 两种写法：
+//   - MYSQL_DSN：完整的连接串，本机开发时使用（make dev-up 之后见上面的例子）。
+//   - MYSQL_HOST、MYSQL_USER、MYSQL_PASSWORD、MYSQL_DATABASE：分开写，部署在 Kubernetes 上时使用。
+//     密码由集群从 Secret 里注入，程序在这里把它拼进连接串，配置文件里不出现密码。
+func MySQLDSN() string {
+	if dsn := env("MYSQL_DSN", ""); dsn != "" {
+		return dsn
+	}
+	host := env("MYSQL_HOST", "")
+	if host == "" {
+		return ""
+	}
+	user := env("MYSQL_USER", "root")
+	// 没有密码时不写密码部分（写成 ":@" 会被当成空密码，MySQL 对此的判断与"没有密码"不同）。
+	var account string
+	if password, ok := os.LookupEnv("MYSQL_PASSWORD"); ok && password != "" {
+		account = user + ":" + password
+	} else {
+		account = user
+	}
+	// 密码里可能出现的特殊字符原样放进连接串：驱动按最后一个 @ 之前的部分解析账号，
+	// 只有 @ 本身在密码里时才有歧义，密码放在 Secret 里生成时避开它即可。
+	return fmt.Sprintf("%s@tcp(%s)/%s?parseTime=true&charset=utf8mb4&loc=Local", account, host, env("MYSQL_DATABASE", "codeyard"))
+}
 
 // Logger 返回统一的日志器。
 func Logger(service string) *slog.Logger {

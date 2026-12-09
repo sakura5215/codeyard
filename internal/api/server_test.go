@@ -658,8 +658,6 @@ func TestSendMessageInSession(t *testing.T) {
 // 查询会话时返回到此刻为止的对话记录：用户的消息、模型的回复和工具调用、工具结果、系统说明。
 func TestSessionTranscript(t *testing.T) {
 	s, st, _ := newTestServer(t, &fakePublisher{})
-	root := t.TempDir()
-	s.cfg.SessionRoot = root
 	r := s.Router()
 	ctx := context.Background()
 	tenantID, key := makeTenant(t, st, "会话租户", 1000)
@@ -669,7 +667,7 @@ func TestSessionTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := tasks[0]
-	sess, err := session.Open(root, string(task.ID))
+	sess, err := session.Open(ctx, st.Log(string(task.ID)))
 	if err != nil {
 		t.Fatal(err)
 	}

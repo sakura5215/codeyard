@@ -85,10 +85,7 @@ func TestStartRunsToolLoopToEnd(t *testing.T) {
 	)
 	sink := &memSink{}
 	h := newHarness(t, fake, Config{Model: "fake"}, sink)
-	sess, err := session.Open(t.TempDir(), "task-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("task-1")
 	defer sess.Close()
 	ws := testWorkspace(t)
 
@@ -207,7 +204,7 @@ func TestDeniedToolIsReportedToModel(t *testing.T) {
 	)
 	sink := &memSink{}
 	h := newHarness(t, fake, Config{Model: "fake"}, sink)
-	sess, _ := session.Open(t.TempDir(), "task-2")
+	sess := session.NewMemLog("task-2")
 	defer sess.Close()
 
 	res, err := h.Start(ctx, "task-2", sess, testWorkspace(t), startPayload)
@@ -244,10 +241,7 @@ func TestDeniedToolIsReportedToModel(t *testing.T) {
 
 func TestResumeFillsInterruptedCalls(t *testing.T) {
 	ctx := context.Background()
-	sess, err := session.Open(t.TempDir(), "task-3")
-	if err != nil {
-		t.Fatal(err)
-	}
+	sess := session.NewMemLog("task-3")
 	defer sess.Close()
 	// 模拟上次运行：模型要求写文件，进程在写入前就退出了。
 	for _, p := range []struct {
@@ -303,7 +297,7 @@ func TestFailuresAndStops(t *testing.T) {
 		fake := llmtest.New(llmtest.Turn{Err: errors.New("model down")})
 		sink := &memSink{}
 		h := newHarness(t, fake, Config{Model: "fake"}, sink)
-		sess, _ := session.Open(t.TempDir(), "f1")
+		sess := session.NewMemLog("f1")
 		defer sess.Close()
 		res, err := h.Start(ctx, "f1", sess, testWorkspace(t), startPayload)
 		if err != nil || res.Status != StatusFailed || res.Err == nil {
@@ -318,7 +312,7 @@ func TestFailuresAndStops(t *testing.T) {
 		fake := llmtest.New(llmtest.Turn{ToolCalls: []llm.ToolCall{llmtest.Call("c", "list_dir", nil)}})
 		sink := &memSink{}
 		h := newHarness(t, fake, Config{Model: "fake", MaxTurns: 2}, sink)
-		sess, _ := session.Open(t.TempDir(), "f2")
+		sess := session.NewMemLog("f2")
 		defer sess.Close()
 		res, _ := h.Start(ctx, "f2", sess, testWorkspace(t), startPayload)
 		if res.Status != StatusMaxTurns || res.Turns != 2 {
@@ -335,7 +329,7 @@ func TestFailuresAndStops(t *testing.T) {
 		fake := llmtest.New(llmtest.Turn{ToolCalls: []llm.ToolCall{llmtest.Call("c", "list_dir", nil)}})
 		sink := &memSink{}
 		h := New(Config{Model: "fake"}, fake, testRegistry(t), sink, Options{Control: control, Logger: slog.New(slog.DiscardHandler)})
-		sess, _ := session.Open(t.TempDir(), "f3")
+		sess := session.NewMemLog("f3")
 		defer sess.Close()
 		res, _ := h.Start(ctx, "f3", sess, testWorkspace(t), startPayload)
 		if res.Status != StatusCancelled || res.Turns != 1 {
@@ -350,7 +344,7 @@ func TestFailuresAndStops(t *testing.T) {
 		cancelCtx, cancel := context.WithCancel(context.Background())
 		cancel()
 		h := newHarness(t, llmtest.New(llmtest.Turn{Text: "x"}), Config{Model: "fake"}, &memSink{})
-		sess, _ := session.Open(t.TempDir(), "f4")
+		sess := session.NewMemLog("f4")
 		defer sess.Close()
 		res, _ := h.Start(cancelCtx, "f4", sess, testWorkspace(t), startPayload)
 		if res.Status != StatusCancelled {
@@ -361,7 +355,7 @@ func TestFailuresAndStops(t *testing.T) {
 	t.Run("事件输出失败不影响任务", func(t *testing.T) {
 		fake := llmtest.New(llmtest.Turn{Text: "done"})
 		h := newHarness(t, fake, Config{Model: "fake"}, &failSink{fail: events.TypeRunFinished})
-		sess, _ := session.Open(t.TempDir(), "f5")
+		sess := session.NewMemLog("f5")
 		defer sess.Close()
 		res, err := h.Start(ctx, "f5", sess, testWorkspace(t), startPayload)
 		if err != nil || res.Status != StatusCompleted {
@@ -382,7 +376,7 @@ func TestCompactionWhenContextIsFull(t *testing.T) {
 	)
 	sink := &memSink{}
 	h := newHarness(t, fake, Config{Model: "fake", ContextWindow: 400}, sink)
-	sess, _ := session.Open(t.TempDir(), "c1")
+	sess := session.NewMemLog("c1")
 	defer sess.Close()
 
 	res, err := h.Start(ctx, "c1", sess, testWorkspace(t), startPayload)
@@ -437,10 +431,7 @@ func TestResumeOnCompletedTaskSkipsModel(t *testing.T) {
 		{"没有结束记录", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sess, err := session.Open(t.TempDir(), "done")
-			if err != nil {
-				t.Fatal(err)
-			}
+			sess := session.NewMemLog("done")
 			defer sess.Close()
 			sess.Append(ctx, session.KindStart, startPayload)
 			sess.Append(ctx, session.KindUserMessage, session.UserMessagePayload{Content: startPayload.Instruction})
@@ -475,8 +466,7 @@ func TestResumeOnCompletedTaskSkipsModel(t *testing.T) {
 
 func TestResumeStopsWhenLogCannotBeWritten(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
-	sess, _ := session.Open(root, "broken")
+	sess := session.NewMemLog("broken")
 	sess.Append(ctx, session.KindStart, startPayload)
 	sess.Append(ctx, session.KindUserMessage, session.UserMessagePayload{Content: startPayload.Instruction})
 	sess.Append(ctx, session.KindAssistantMessage, session.AssistantMessagePayload{Message: llm.Message{

@@ -75,3 +75,29 @@ func (s *Store) LastEventSeq(ctx context.Context, taskID ID) (int, error) {
 	err := translate(s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM task_events WHERE task_id = ?`, taskID).Scan(&seq))
 	return seq, err
 }
+
+// ActiveTasks 返回全平台还在排队和正在运行的任务数。
+//
+// 这两个数合起来就是需要执行器处理的任务量：按它决定要几个执行器（每个执行器同时执行固定数量的任务）。
+func (s *Store) ActiveTasks(ctx context.Context) (queued, running int, err error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT status, COUNT(*) FROM tasks WHERE status IN (?, ?) GROUP BY status`, StatusQueued, StatusRunning)
+	if err != nil {
+		return 0, 0, translate(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status TaskStatus
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return 0, 0, translate(err)
+		}
+		switch status {
+		case StatusQueued:
+			queued = n
+		case StatusRunning:
+			running = n
+		}
+	}
+	return queued, running, translate(rows.Err())
+}
