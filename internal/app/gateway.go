@@ -6,11 +6,12 @@ import (
 	"time"
 
 	"github.com/sakura5215/codeyard/internal/api"
+	"github.com/sakura5215/codeyard/internal/grpcapi"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
 )
 
-// Gateway 启动接入层，一直运行到 ctx 被取消。
+// Gateway 启动接入层（HTTP 和 gRPC 两种接口），一直运行到 ctx 被取消。
 func Gateway(ctx context.Context) error {
 	log := Logger("gateway")
 	dsn := RequireDSN(log)
@@ -59,10 +60,17 @@ func Gateway(ctx context.Context) error {
 	}()
 	go srv.Maintenance(ctx)
 
+	// 同一套业务的两种传输：HTTP（给浏览器和脚本）和 gRPC（给服务端调用方）。它们共用上面的 srv。
 	server := &http.Server{Addr: env("GATEWAY_ADDR", ":8080"), Handler: srv.Router(), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.ListenAndServe() }()
-	log.Info("接入层已启动", "addr", server.Addr)
+	log.Info("接入层已启动", "addr", server.Addr, "protocol", "http")
+	if addr := env("GRPC_ADDR", ":8081"); addr != "off" {
+		go func() {
+			errCh <- grpcapi.Serve(ctx, addr, srv, log, grpcapi.Options{Reflection: true})
+		}()
+		log.Info("接入层已启动", "addr", addr, "protocol", "grpc")
+	}
 	select {
 	case err := <-errCh:
 		return err

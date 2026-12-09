@@ -1,0 +1,136 @@
+// 进度事件：任务运行过程中发生的每一步。
+//
+// 同一个任务的事件按 seq 从 1 开始递增。调用方断线重连时带上已经收到的序号，
+// 从下一号接着收，不重复也不遗漏。每种事件的内容各有一条消息；调用方不认识的新种类
+// 事件放在 raw_payload 里，type 里仍然是它的种类名。
+
+syntax = "proto3";
+
+package codeyard.v1;
+
+import "codeyard/v1/common.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1";
+
+message Event {
+  string task_id = 1;
+  int64 seq = 2;
+  // 事件种类名，与下面各个字段一一对应，例如 "text_delta"、 "run_stopped"。
+  string type = 3;
+  google.protobuf.Timestamp at = 4;
+  oneof payload {
+    TurnStarted turn_started = 5;
+    TextDelta text_delta = 6;
+    ToolCalled tool_called = 7;
+    ToolFinished tool_finished = 8;
+    TurnCompleted turn_completed = 9;
+    Compacted compacted = 10;
+    CreditsCharged credits_charged = 11;
+    UserMessageDelivered user_message_delivered = 12;
+    RunFinished run_finished = 13;
+    RunStopped run_stopped = 14;
+    RunFailed run_failed = 15;
+    RunCancelled run_cancelled = 16;
+    // 调用方不认识的事件种类，原始内容放在这里。
+    google.protobuf.Struct raw_payload = 17;
+  }
+}
+
+// 一轮开始。
+message TurnStarted {
+  int32 turn = 1;
+}
+
+// 模型输出的一段文本。
+message TextDelta {
+  int32 turn = 1;
+  string delta = 2;
+}
+
+// 模型要求调用某个工具。
+message ToolCalled {
+  int32 turn = 1;
+  string call_id = 2;
+  string name = 3;
+  // 工具参数。回复被截断、参数不完整时为空。
+  google.protobuf.Struct arguments = 4;
+}
+
+// 工具执行完毕。
+message ToolFinished {
+  int32 turn = 1;
+  string call_id = 2;
+  string output = 3;
+  // 输出太长，只保留了前面一部分。
+  bool truncated = 4;
+  // 执行出错时的说明。
+  string error = 5;
+  // 这次调用被策略拒绝，没有执行。
+  bool denied = 6;
+  // 执行用的时间，单位是秒。
+  double took_seconds = 7;
+}
+
+// 一轮结束。
+message TurnCompleted {
+  int32 turn = 1;
+}
+
+// 对话被压缩：较早的内容换成一段摘要，腾出窗口给后面的对话。
+message Compacted {
+  int32 turn = 1;
+  int32 before_tokens = 2;
+  int32 after_tokens = 3;
+  // 生成摘要那次请求的用量。摘要也是一次模型调用，同样计费。
+  Usage cost = 4;
+}
+
+// 一次额度扣减。每次模型请求（包括生成摘要的请求）结束后扣一次。
+message CreditsCharged {
+  int32 turn = 1;
+  UsageKind kind = 2;
+  // 这次请求按单价算出的花费。
+  int64 credits = 3;
+  // 实际从额度里扣掉的积分。它小于 credits 说明额度已经用尽：多出的花费不再扣，任务随后会停下。
+  int64 charged = 4;
+  // 扣减之后的可用额度。
+  int64 available = 5;
+}
+
+// 用户在任务进行期间发来的消息已经交给了模型。
+message UserMessageDelivered {
+  // 这条消息的标识，与发消息接口返回的标识相同。
+  string message_id = 1;
+  int32 turn = 2;
+}
+
+// 任务正常结束：模型给出了最终回答。
+message RunFinished {
+  int32 turns = 1;
+  string output = 2;
+}
+
+// 任务中途停下：还没有得出最终结果，可以接着继续。
+message RunStopped {
+  int32 turns = 1;
+  OutcomeReason reason = 2;
+  // 写给用户看的一句话说明。
+  string message = 3;
+  // 对话记录和工作区都还在，用户可以接着上一次的结果继续。
+  bool can_continue = 4;
+}
+
+// 任务因出错而结束。
+message RunFailed {
+  int32 turns = 1;
+  string error = 2;
+  bool can_continue = 3;
+}
+
+// 任务被取消。
+message RunCancelled {
+  int32 turns = 1;
+  bool can_continue = 2;
+}

@@ -1,0 +1,200 @@
+// CodeYard 对外共用的数据类型：任务、批次、额度、结束方式、对话记录。
+//
+// 标识（任务、批次、会话、租户）统一用字符串；时间统一用 google.protobuf.Timestamp；
+// 结构不固定的内容（任务的执行结果、工具参数）用 google.protobuf.Struct 承载。
+
+syntax = "proto3";
+
+package codeyard.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1";
+
+// 任务的状态。任务表是任务状态的唯一真相源。
+enum TaskStatus {
+  TASK_STATUS_UNSPECIFIED = 0;
+  // 已受理，等待 worker 领取。
+  TASK_STATUS_QUEUED = 1;
+  // 有 worker 正在执行。
+  TASK_STATUS_RUNNING = 2;
+  // 成功结束：模型给出了最终回答。
+  TASK_STATUS_SUCCEEDED = 3;
+  // 失败：出错，或者因为额度、轮数、运行时间的限制中途停下（见 Outcome）。
+  TASK_STATUS_FAILED = 4;
+  // 被用户取消。
+  TASK_STATUS_CANCELLED = 5;
+}
+
+// 一组 token 用量。
+message Usage {
+  int64 prompt_tokens = 1;
+  int64 completion_tokens = 2;
+  // 输入里命中缓存的 token 数，已包含在 prompt_tokens 里。
+  int64 cached_tokens = 3;
+  int64 reasoning_tokens = 4;
+}
+
+// 任务怎么结束。
+enum OutcomeKind {
+  OUTCOME_KIND_UNSPECIFIED = 0;
+  // 正常结束。
+  OUTCOME_KIND_COMPLETED = 1;
+  // 中途停下，不是出错：平台按规则主动停的，之前的进度都保留着，可以接着做。
+  OUTCOME_KIND_STOPPED = 2;
+  // 出错：模型服务出错、沙箱起不来等。对话记录和工作区通常也还在。
+  OUTCOME_KIND_FAILED = 3;
+  // 被用户取消。
+  OUTCOME_KIND_CANCELLED = 4;
+}
+
+// 停下或出错的原因。
+enum OutcomeReason {
+  OUTCOME_REASON_UNSPECIFIED = 0;
+  // 额度不够发起下一次模型请求。
+  OUTCOME_REASON_QUOTA_EXHAUSTED = 1;
+  // 轮数达到上限。
+  OUTCOME_REASON_MAX_TURNS = 2;
+  // 运行时间达到上限。
+  OUTCOME_REASON_TIMEOUT = 3;
+  // 出错（OUTCOME_KIND_FAILED 时）。
+  OUTCOME_REASON_ERROR = 4;
+}
+
+// 说明一个已经结束的任务是怎么结束的。
+message Outcome {
+  OutcomeKind kind = 1;
+  // 进一步说明停下或出错的原因。
+  OutcomeReason reason = 2;
+  // 写给用户看的一句话说明。正常结束时为空。
+  string message = 3;
+  // 任务没有做完时为 true：用户可以接着上一次的结果继续提要求。
+  bool can_continue = 4;
+}
+
+// 一个编码任务。
+message Task {
+  string id = 1;
+  // 所属的会话。同一会话里的任务共用一份对话记录和一个工作区。
+  string session_id = 2;
+  string batch_id = 3;
+  // 提交时给定的幂等键，没有给时为空。
+  string idempotency_key = 4;
+  TaskStatus status = 5;
+  // 要处理的代码仓库地址，为空表示在空目录里工作。
+  string repo_url = 6;
+  string base_branch = 7;
+  string instruction = 8;
+  string model = 9;
+  // 被领取执行的次数。任务因 worker 失联被放回队列重试时会增加。
+  int32 attempts = 10;
+  // 用户请求了取消、任务还没有停下来时为 true。
+  bool cancel_requested = 11;
+  int32 max_runtime_seconds = 12;
+  // 执行结果，由 worker 写入，结构不固定。
+  google.protobuf.Struct result = 13;
+  // 最近一次出错的说明。
+  string last_error = 14;
+  Usage usage = 15;
+  google.protobuf.Timestamp created_at = 16;
+  google.protobuf.Timestamp started_at = 17;
+  google.protobuf.Timestamp finished_at = 18;
+  google.protobuf.Timestamp updated_at = 19;
+  // 任务怎么结束的。任务还没有结束时为空。
+  Outcome outcome = 20;
+}
+
+// 一个批次里各种状态的任务数。批次不单独存状态，每次查询时按任务表统计。
+message StatusCounts {
+  int32 queued = 1;
+  int32 running = 2;
+  int32 succeeded = 3;
+  int32 failed = 4;
+  int32 cancelled = 5;
+}
+
+// 一个批次：批次里的任务共用指令、模型、沙箱镜像和最长运行时间。
+message Batch {
+  string id = 1;
+  string instruction = 2;
+  string model = 3;
+  string sandbox_image = 4;
+  int32 max_runtime_seconds = 5;
+  google.protobuf.Timestamp created_at = 6;
+  StatusCounts counts = 7;
+}
+
+// 租户的额度账户。可用额度 = 额度上限 - 已用。
+message Account {
+  int64 quota_limit = 1;
+  int64 used = 2;
+  int64 available = 3;
+}
+
+// 一次模型请求的用量明细。
+enum UsageKind {
+  USAGE_KIND_UNSPECIFIED = 0;
+  // 模型的一次正常回复。
+  USAGE_KIND_MODEL = 1;
+  // 压缩对话时生成摘要的那次请求。
+  USAGE_KIND_COMPACTION = 2;
+}
+
+message UsageEntry {
+  int64 id = 1;
+  // 这笔用量的去重标识：任务、请求类型、轮数。
+  string event_id = 2;
+  string task_id = 3;
+  string tenant_id = 4;
+  int32 turn = 5;
+  UsageKind kind = 6;
+  string model = 7;
+  Usage usage = 8;
+  // 按单价折算的积分。
+  int64 credits = 9;
+  google.protobuf.Timestamp occurred_at = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+// 模型要求调用一次工具。
+message ToolCall {
+  string id = 1;
+  string name = 2;
+  // 工具参数。参数是一个 JSON 对象时在这里。
+  google.protobuf.Struct arguments = 3;
+  // 参数不是 JSON 对象时（比如回复被截断），原始文字在这里。
+  string arguments_json = 4;
+}
+
+// 对话记录里的一条：谁在什么时候说了什么、调用了什么工具、得到了什么结果。
+enum TranscriptRole {
+  TRANSCRIPT_ROLE_UNSPECIFIED = 0;
+  TRANSCRIPT_ROLE_USER = 1;
+  TRANSCRIPT_ROLE_ASSISTANT = 2;
+  // 工具的执行结果。
+  TRANSCRIPT_ROLE_TOOL = 3;
+  // 系统说明，比如"上一次运行在此时停止"。
+  TRANSCRIPT_ROLE_NOTICE = 4;
+  // 较早的对话被压缩后取代它们的那段摘要。
+  TRANSCRIPT_ROLE_SUMMARY = 5;
+}
+
+message TranscriptMessage {
+  // 它在会话日志里的记录序号。
+  uint64 seq = 1;
+  google.protobuf.Timestamp at = 2;
+  TranscriptRole role = 3;
+  string content = 4;
+  // 模型这条回复里要求的工具调用。
+  repeated ToolCall tool_calls = 5;
+  // 工具结果对应的调用编号和工具名。
+  string tool_call_id = 6;
+  string name = 7;
+  // 这次调用没有拿到真实结果，只是补上的"结果未知"。
+  bool interrupted = 8;
+  // 这条回复因为达到输出长度上限被截断，内容不完整。
+  bool truncated = 9;
+  // 这次调用没有执行：模型的回复被截断，调用参数不完整。
+  bool skipped = 10;
+}

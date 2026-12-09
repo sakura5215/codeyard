@@ -13,6 +13,7 @@ cd "$(dirname "$0")/.."
 export MYSQL_DSN='root:sakura@tcp(127.0.0.1:3307)/codeyard?parseTime=true&charset=utf8mb4&loc=Local'
 export KAFKA_BROKERS=127.0.0.1:9092
 export GATEWAY_ADDR=127.0.0.1:8080
+export GRPC_ADDR=127.0.0.1:8081
 export ADMIN_TOKEN=dev-admin
 export DEFAULT_MODEL=fake-coder
 export DEFAULT_MAX_RUNTIME=120
@@ -209,6 +210,27 @@ echo "earlier conversation replaced by a summary, then the work went on:"
 echo "summaries in the session record: $(grep -o '"role":"summary"' data/logs/overflow-session.json | wc -l)"
 echo "file written after the retry:"
 cat "data/workspaces/codeyard-$long_task/hello.py"
+
+echo "== 12. the same platform over gRPC (cyclient is a reference client): submit, follow the event stream, get the task =="
+grpc_client() { ./bin/cyclient -addr "$GRPC_ADDR" -key "$1" "${@:2}"; }
+grpc_task=$(grpc_client "$key" submit -idem "$run_id-grpc" -instruction "Create hello.py that prints hello from codeyard, then check it." \
+  | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+echo "submitted over gRPC: task $grpc_task"
+# WatchEvents sends every progress event as one message. The call ends by itself once the task has finished.
+grpc_client "$key" watch "$grpc_task" > data/logs/grpc-events.jsonl
+echo "events received over gRPC: $(wc -l < data/logs/grpc-events.jsonl); kinds: $(grep -o '"type":"[a-z_]*"' data/logs/grpc-events.jsonl | cut -d'"' -f4 | tr '\n' ' ')"
+grpc_client "$key" get "$grpc_task" > data/logs/grpc-task.json
+echo "final task record over gRPC: status=$(grep -o '"status":"TASK_STATUS_[A-Z]*"' data/logs/grpc-task.json | head -1 | cut -d'"' -f4)  output=$(grep -o '"output":"[^"]*"' data/logs/grpc-task.json | head -1 | cut -d'"' -f4)"
+echo "file written by the task submitted over gRPC:"
+cat "data/workspaces/codeyard-$grpc_task/hello.py"
+# Errors carry a status code and a machine-readable code, the same codes as the HTTP interface uses.
+echo -n "wrong key over gRPC: "; grpc_client cy_wrong account 2>&1 || true
+# Sending a message to a session over gRPC: the session is idle, so the message becomes a new task.
+grpc_follow=$(grpc_client "$key" send "$grpc_task" -idem "$run_id-grpc-follow" -text "继续上一个回答的后续吧" \
+  | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+wait_done "$grpc_follow" "$key"
+echo "message sent over gRPC became a new task in the same session: $grpc_follow"
+echo "conversation so far, read over gRPC (role sequence): $(grpc_client "$key" session "$grpc_task" | grep -o '"role":"TRANSCRIPT_ROLE_[A-Z]*"' | sed -E 's/"role":"TRANSCRIPT_ROLE_//; s/"$//' | tr '\n' ' ')"
 
 echo "== message flow (what travelled through Kafka, in arrival order) =="
 cat data/logs/flow.log

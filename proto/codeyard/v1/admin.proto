@@ -1,0 +1,111 @@
+// 管理服务：开通租户、发放和吊销密钥、调整额度、设置模型单价。
+//
+// 每次请求都要在 x-admin-token 元数据里带上管理口令。平台没有配置管理口令时，整个服务不对外提供。
+
+syntax = "proto3";
+
+package codeyard.v1;
+
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1";
+
+service Admin {
+  // 开通租户，同时发放第一把密钥。
+  rpc CreateTenant(CreateTenantRequest) returns (CreateTenantResponse);
+  // 查询租户和它的额度账户。
+  rpc GetTenant(GetTenantRequest) returns (Tenant);
+  // 调整租户的额度上限。不能低于已经用掉的额度。
+  rpc SetQuota(SetQuotaRequest) returns (SetQuotaResponse);
+  // 为租户再发一把密钥。密钥只在这次响应里出现一次，之后无法再查到。
+  rpc CreateAPIKey(CreateAPIKeyRequest) returns (APIKeyWithSecret);
+  // 列出租户的密钥。不包含密钥本身。
+  rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse);
+  // 吊销一把密钥。
+  rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (google.protobuf.Empty);
+  // 设置一个模型的单价：每百万个 token 折算多少积分。已经设置过的会被覆盖。
+  rpc UpsertPrice(UpsertPriceRequest) returns (Price);
+}
+
+// 租户：平台的一个使用方，额度按租户计算。
+message Tenant {
+  string id = 1;
+  string name = 2;
+  int64 quota_limit = 3;
+  int64 used = 4;
+  int64 available = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+// 调用凭据。
+message APIKey {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  // 密钥开头的几个字符，用来认出这是哪一把密钥。
+  string prefix = 4;
+  bool revoked = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp last_used_at = 7;
+}
+
+// 新发的密钥。Secret 只在创建时返回这一次。
+message APIKeyWithSecret {
+  APIKey key = 1;
+  string secret = 2;
+}
+
+// 一个模型的单价：每百万个 token 折算多少积分。
+message Price {
+  string model = 1;
+  int64 prompt_per_million = 2;
+  int64 cached_per_million = 3;
+  int64 completion_per_million = 4;
+}
+
+message CreateTenantRequest {
+  string name = 1;
+  int64 quota_limit = 2;
+}
+
+message CreateTenantResponse {
+  Tenant tenant = 1;
+  // 开通时顺手发的第一把密钥，拿到就能用。
+  APIKeyWithSecret api_key = 2;
+}
+
+message GetTenantRequest {
+  string tenant_id = 1;
+}
+
+message SetQuotaRequest {
+  string tenant_id = 1;
+  int64 quota_limit = 2;
+}
+
+message SetQuotaResponse {
+  int64 quota_limit = 1;
+}
+
+message CreateAPIKeyRequest {
+  string tenant_id = 1;
+  string name = 2;
+}
+
+message ListAPIKeysRequest {
+  string tenant_id = 1;
+}
+
+message ListAPIKeysResponse {
+  repeated APIKey keys = 1;
+}
+
+message RevokeAPIKeyRequest {
+  string tenant_id = 1;
+  string key_id = 2;
+}
+
+message UpsertPriceRequest {
+  Price price = 1;
+}

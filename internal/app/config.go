@@ -17,7 +17,8 @@ import (
 //
 //	MYSQL_DSN        数据库连接串，例如 root:sakura@tcp(127.0.0.1:3307)/codeyard?parseTime=true&charset=utf8mb4&loc=Local
 //	KAFKA_BROKERS    消息队列地址，多个用逗号分隔，例如 127.0.0.1:9092
-//	GATEWAY_ADDR     接入层监听地址，默认 :8080
+//	GATEWAY_ADDR     接入层 HTTP 接口监听地址，默认 :8080
+//	GRPC_ADDR        接入层 gRPC 接口监听地址，默认 :8081；设为 off 时不提供 gRPC 接口
 //	ADMIN_TOKEN      管理接口口令，为空时管理接口关闭
 //
 // 以下都有默认值：

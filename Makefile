@@ -1,7 +1,7 @@
 BINARY_DIR := bin
 PKGS := ./cmd/gateway ./cmd/worker ./cmd/billing
 
-.PHONY: build test test-integration test-docker test-linux lint tidy dev-up dev-down e2e
+.PHONY: build test test-integration test-docker test-linux lint tidy proto dev-up dev-down e2e
 
 # 本地依赖：make dev-up（Kafka 127.0.0.1:9092，MySQL 127.0.0.1:3307）
 KAFKA ?= 127.0.0.1:9092
@@ -9,19 +9,16 @@ MYSQL_DSN ?= root:sakura@tcp(127.0.0.1:3307)/codeyard_test?parseTime=true&charse
 SANDBOX_IMAGE ?= codeyard-sandbox
 
 build:
-	go build -o $(BINARY_DIR)/gateway ./cmd/gateway
-	go build -o $(BINARY_DIR)/worker ./cmd/worker
-	go build -o $(BINARY_DIR)/billing ./cmd/billing
-	go build -o $(BINARY_DIR)/fakellm ./cmd/fakellm
-	go build -o $(BINARY_DIR)/flowdump ./cmd/flowdump
+	go build -o $(BINARY_DIR)/ ./cmd/...
 
-test:
-	go test ./...
+# 重新生成 gRPC 接口的代码（修改 proto/ 下的定义之后执行；需要 protoc、protoc-gen-go、protoc-gen-go-grpc）。
+proto:
+	bash scripts/gen-proto.sh
 
 # 连接真实的 Kafka 和 MySQL 跑集成测试（需要先 make dev-up）。
 # 各个包共用同一个测试数据库和消息队列，所以按包顺序执行（-p 1），不能并行。
 test-integration:
-	CODEYARD_TEST_KAFKA=$(KAFKA) CODEYARD_TEST_MYSQL_DSN='$(MYSQL_DSN)' go test -p 1 ./internal/queue/ ./internal/store/ ./internal/api/ ./internal/worker/ ./internal/billing/ -count=1
+	CODEYARD_TEST_KAFKA=$(KAFKA) CODEYARD_TEST_MYSQL_DSN='$(MYSQL_DSN)' go test -p 1 ./internal/queue/ ./internal/store/ ./internal/api/ ./internal/worker/ ./internal/billing/ ./internal/grpcapi/ -count=1
 
 # Docker 沙箱实测：连接真实的 Docker，在任务镜像里执行命令（需要先构建镜像：
 # docker build -t codeyard-sandbox deploy/sandbox）。

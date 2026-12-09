@@ -1,0 +1,188 @@
+// CodeYard 服务：调用方使用的全部接口。
+//
+// 调用方在每次请求的 authorization 元数据里带上 "Bearer <密钥>"。
+// 错误用 gRPC 的状态码表示，状态里附带 ErrorInfo（域 codeyard，原因是机器可读的错误代码，
+// 与 HTTP 接口的错误代码相同），例如 insufficient_quota（ResourceExhausted）、session_busy（Aborted）。
+
+syntax = "proto3";
+
+package codeyard.v1;
+
+import "codeyard/v1/common.proto";
+import "codeyard/v1/events.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1";
+
+service CodeYard {
+  // 提交任务：一次请求是一个批次，可以包含多个任务。
+  rpc SubmitTasks(SubmitTasksRequest) returns (SubmitTasksResponse);
+  // 按创建时间从新到旧列出租户的任务。
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  // 查询任务。
+  rpc GetTask(GetTaskRequest) returns (Task);
+  // 取消任务。排队中的任务直接变成已取消；运行中的任务在下一轮检查时停下。
+  rpc CancelTask(CancelTaskRequest) returns (Task);
+  // 一个任务的用量明细。
+  rpc GetTaskUsage(GetTaskUsageRequest) returns (GetTaskUsageResponse);
+  // 按顺序接收一个任务的进度事件。任务结束且事件全部发完之后，本次调用正常结束；
+  // 断线重连时带上已经收到的序号。
+  rpc WatchEvents(WatchEventsRequest) returns (stream Event);
+  // 在会话里发一句话。会话空闲时它成为一个新任务的指令；会话忙时它排队，等正在运行的任务读取。
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+  // 查询会话：里面的全部任务、到此刻为止的对话记录、还在排队的用户消息。
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // 列出租户的批次。
+  rpc ListBatches(ListBatchesRequest) returns (ListBatchesResponse);
+  // 查询批次及其进度。
+  rpc GetBatch(GetBatchRequest) returns (Batch);
+  // 查询租户的额度账户。
+  rpc GetAccount(GetAccountRequest) returns (Account);
+}
+
+// 一次请求和之前某一次请求的关系。
+enum RequestDisposition {
+  REQUEST_DISPOSITION_UNSPECIFIED = 0;
+  // 这次请求创建了新的任务或消息。
+  REQUEST_DISPOSITION_CREATED = 1;
+  // 幂等键已经用过：这次请求返回的是第一次请求的结果，没有新建任何东西。
+  REQUEST_DISPOSITION_ALREADY_EXISTS = 2;
+}
+
+// 批次里的任务共用的设置。任务自己写了指令时，用任务自己的。
+message BatchOptions {
+  string instruction = 1;
+  // 为空时使用平台的默认模型。
+  string model = 2;
+  // 为空时使用平台的默认沙箱镜像。
+  string sandbox_image = 3;
+  // 最长运行时间。为 0 时使用平台的默认值。
+  int32 max_runtime_seconds = 4;
+}
+
+message SubmitTaskInput {
+  // 同一个租户用同一个键提交多次，只会创建一个任务，后几次都返回第一个任务。可以省略。
+  string idempotency_key = 1;
+  string repo_url = 2;
+  string base_branch = 3;
+  // 为空时使用批次共用的指令。
+  string instruction = 4;
+}
+
+message SubmitTasksRequest {
+  BatchOptions batch = 1;
+  repeated SubmitTaskInput tasks = 2;
+}
+
+message SubmitTasksResponse {
+  string batch_id = 1;
+  repeated Task tasks = 2;
+  RequestDisposition disposition = 3;
+}
+
+message ListTasksRequest {
+  // 最多返回多少个任务。为 0 时使用默认值。
+  int32 page_size = 1;
+  // 上一页响应里的 next_page_token。为空时从最新的任务开始。
+  string page_token = 2;
+  // 只列出这个批次的任务。为空时不过滤。
+  string batch_id = 3;
+  // 只列出这种状态的任务。不指定时不过滤。
+  TaskStatus status = 4;
+}
+
+message ListTasksResponse {
+  repeated Task tasks = 1;
+  // 还有更多任务时非空，把它作为下一次请求的 page_token。
+  string next_page_token = 2;
+}
+
+message GetTaskRequest {
+  string task_id = 1;
+}
+
+message CancelTaskRequest {
+  string task_id = 1;
+}
+
+message GetTaskUsageRequest {
+  string task_id = 1;
+}
+
+message GetTaskUsageResponse {
+  repeated UsageEntry entries = 1;
+  Usage total = 2;
+  // 一共折算了多少积分。
+  int64 credits = 3;
+}
+
+message WatchEventsRequest {
+  string task_id = 1;
+  // 已经收到的最后一个事件序号，从它的下一号开始发送。为 0 时从头开始。
+  int64 after = 2;
+}
+
+message SendMessageRequest {
+  // 会话里任意一个任务。会话的标识就是它里面第一个任务的标识。
+  string task_id = 1;
+  // 用户这次说的话。会话空闲时可以省略，此时任务是"接着上一次的结果继续。"；
+  // 会话忙时不能省略。
+  string instruction = 2;
+  string idempotency_key = 3;
+}
+
+// 用户消息的状态：还没有交给模型，或者已经交给模型。
+enum MessageStatus {
+  MESSAGE_STATUS_UNSPECIFIED = 0;
+  MESSAGE_STATUS_PENDING = 1;
+  MESSAGE_STATUS_DELIVERED = 2;
+}
+
+// 会话里的一条用户消息。排队中的消息出现在待处理列表里，交给模型之后的状态是 MESSAGE_STATUS_DELIVERED。
+message SessionMessage {
+  string id = 1;
+  string session_id = 2;
+  string content = 3;
+  MessageStatus status = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message SendMessageResponse {
+  // 这句话的去向：会话空闲时是一个新任务，会话忙时是一条排队的消息。
+  oneof destination {
+    Task task = 1;
+    SessionMessage message = 2;
+  }
+  RequestDisposition disposition = 3;
+}
+
+message GetSessionRequest {
+  string session_id = 1;
+}
+
+message GetSessionResponse {
+  string session_id = 1;
+  repeated Task tasks = 2;
+  // 对话记录。平台没有配置对话记录目录时为空。
+  repeated TranscriptMessage messages = 3;
+  // 还没交给模型的用户消息：已经收到，正在运行的任务会在下一轮请求模型之前读取。
+  repeated SessionMessage pending_messages = 4;
+  // 会话里没有在排队或运行的任务时为 true，此时发消息会成为一个新任务。
+  bool can_continue = 5;
+}
+
+message ListBatchesRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+
+message ListBatchesResponse {
+  repeated Batch batches = 1;
+  string next_page_token = 2;
+}
+
+message GetBatchRequest {
+  string batch_id = 1;
+}
+
+message GetAccountRequest {}

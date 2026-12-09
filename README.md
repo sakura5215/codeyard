@@ -8,10 +8,12 @@
 ## 目录
 
 ```
-cmd/        进程入口：gateway（接入层）、worker（执行）、billing（计费）、fakellm（假的推理服务）、flowdump（打印消息流）
+cmd/        入口：gateway（接入层）、worker（执行）、billing（计费）、fakellm（假的推理服务）、flowdump（打印消息流）、cyclient（gRPC 命令行客户端）
 internal/   全部实现代码，按职责分包
+proto/      gRPC 接口定义
+gen/        由接口定义生成的代码
 deploy/     本地依赖的 docker compose
-scripts/    端到端演示脚本
+scripts/    端到端演示、集成测试、生成接口代码
 ```
 
 ## 开发
@@ -25,6 +27,7 @@ make test-linux        在 Linux 容器里跑单元测试：开发在 Windows �
 make e2e                端到端演示：提交一个任务，看它在三个主题之间的消息流
 make build              编译
 make lint               静态检查
+make proto              修改 proto/ 下的接口定义之后，重新生成 gen/ 下的代码
 ```
 
 ## 任务在容器里执行
@@ -65,6 +68,38 @@ docker build -t codeyard-sandbox deploy/sandbox
 | GET | `/v1/sessions/:id` | 会话：里面的全部任务（含各自怎么结束的）、到此刻为止的对话记录、还在排队的用户消息 |
 | GET | `/v1/account` | 额度账户 |
 | GET | `/v1/batches`、`/v1/batches/:id` | 批次及其进度 |
+
+列出任务和批次时，`limit` 是最多返回的条数（默认 100，最多 500），回答里的 `next_before` 不为空表示还有更早的记录，把它作为下一次的 `before` 传回来就能接着取。
+
+## gRPC 接口
+
+接入层同时提供 gRPC 接口，监听 `GRPC_ADDR`（默认 `:8081`，设为 `off` 时不提供）。它和 HTTP 接口是同一份业务的两种传输方式：
+校验规则、额度规则、错误代码、事件顺序完全相同。需要强类型的调用方（服务端程序）用 gRPC，脚本和浏览器用 HTTP。
+
+接口定义在 `proto/codeyard/v1/`，两个服务：
+
+| 服务 | 内容 |
+|---|---|
+| `CodeYard` | 提交、查询、取消任务，用量明细，进度事件流（`WatchEvents`），在会话里发消息，查询会话、批次、额度 |
+| `Admin` | 开通租户、发放和吊销密钥、调整额度、设置单价（平台配置了管理口令时才提供） |
+
+- **凭据**：每次调用在元数据里带上 `authorization: Bearer <密钥>`；管理服务带 `x-admin-token`。
+- **新建与重复请求**：gRPC 没有 201 和 200 的区别，提交任务和发消息的回答里用 `disposition` 说明（`CREATED` 新建，`ALREADY_EXISTS` 是重复请求、返回第一次的结果）。
+- **错误**：状态码加机器可读的错误代码。错误代码与 HTTP 接口的 `error.code` 是同一套，放在状态的 `ErrorInfo` 里（域 `codeyard`）。
+  状态码的对应关系：`InvalidArgument` 请求不合法，`Unauthenticated` 凭据无效，`NotFound` 记录不存在或不属于当前租户，
+  `AlreadyExists` 幂等键或租户名已被使用，`FailedPrecondition` 任务已经结束或额度上限低于已用额度，
+  `Aborted` 会话忙或排队的消息已满，`ResourceExhausted` 额度已用尽，`Internal` 内部错误。
+- **进度事件**：`WatchEvents` 是服务端流，每条事件带有序号和种类，内容按种类有固定的结构。带上 `after`（已经收到的最后一个序号）可以从下一号接着收，不重复也不遗漏。
+  任务结束且事件全部发完之后，调用正常结束。平台新增了调用方不认识的事件种类时，事件照常带出，内容放在 `rawPayload` 里。
+- **健康检查**：标准的 gRPC 健康检查协议（`grpc.health.v1.Health`），按 `codeyard.v1.CodeYard`、`codeyard.v1.Admin` 逐个报告，数据库连不上时报告 `NOT_SERVING`。
+- **反射服务**默认开启，可以用 `grpcurl` 不带接口定义文件直接调用。
+
+`cmd/cyclient` 是一个 gRPC 命令行客户端，也是调用方的参考实现：
+
+```
+cyclient -addr 127.0.0.1:8081 -key <密钥> submit -instruction "写一个 README"
+cyclient -addr 127.0.0.1:8081 -key <密钥> watch <任务>
+```
 
 ## 会话
 
