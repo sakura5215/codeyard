@@ -183,7 +183,7 @@ echo
 # it answered the model with a note, and the model asked again, this time in full.
 curl -sf "http://127.0.0.1:8080/v1/sessions/$cut_task" -H "Authorization: Bearer $key" > data/logs/cut-session.json
 echo "tool calls that were not run, then explained to the model: $(grep -o '这次调用没有执行' data/logs/cut-session.json | wc -l)"
-echo "replies marked as cut off in the session record: $(grep -o '"truncated":true' data/logs/cut-session.json | wc -l)"
+echo "reply marked as cut off in the session record: $(grep -o '"truncated":true' data/logs/cut-session.json | wc -l)"
 echo "file written by the second, complete request:"
 cat "data/workspaces/codeyard-$cut_task/hello.py"
 
@@ -195,7 +195,7 @@ curl -sf "http://127.0.0.1:8080/v1/tasks/$long_task" -H "Authorization: Bearer $
 echo
 curl -sf "http://127.0.0.1:8080/v1/sessions/$long_task" -H "Authorization: Bearer $key" > data/logs/overflow-session.json
 echo "earlier conversation replaced by a summary, then the work went on:"
-echo "compactions in the session record: $(grep -o '"kind":"compaction"' data/logs/overflow-session.json | wc -l)"
+echo "summaries in the session record: $(grep -o '"role":"summary"' data/logs/overflow-session.json | wc -l)"
 echo "file written after the retry:"
 cat "data/workspaces/codeyard-$long_task/hello.py"
 

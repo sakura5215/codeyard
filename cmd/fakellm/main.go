@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type request struct {
@@ -206,8 +207,11 @@ func main() {
 			send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{ToolCalls: []toolCallDelta{second}}}}})
 		}
 		if text != "" {
-			// 文字分两段发出，模拟逐字返回。
+			// 文字分两段发出，模拟逐字返回。按字符而不是按字节切，中间的汉字不会被切成两半。
 			half := len(text) / 2
+			for half > 0 && !utf8.RuneStart(text[half]) {
+				half--
+			}
 			pause()
 			send(chunk{Choices: []chunkChoice{{Index: 0, Delta: delta{Content: text[:half]}}}})
 			pause()

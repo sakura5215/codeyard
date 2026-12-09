@@ -34,6 +34,10 @@ type Message struct {
 	Name       string `json:"name,omitempty"`
 	// Interrupted 为 true 表示这次调用没有拿到真实结果，只是补上的"结果未知"。
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Truncated 为 true 表示这条回复因为达到输出长度上限而被截断，内容不完整。
+	Truncated bool `json:"truncated,omitempty"`
+	// Skipped 为 true 表示这次调用没有执行：模型的回复被截断，调用参数不完整。
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // Transcript 把日志记录整理成对话记录。运行结束的记录不在其中：每次运行怎么结束，
@@ -60,13 +64,13 @@ func Transcript(entries []Entry) ([]Message, error) {
 			if err := decode(e, &p); err != nil {
 				return nil, err
 			}
-			m.Role, m.Content, m.ToolCalls = RoleAssistant, p.Message.Content, p.Message.ToolCalls
+			m.Role, m.Content, m.ToolCalls, m.Truncated = RoleAssistant, p.Message.Content, p.Message.ToolCalls, p.Truncated
 		case KindToolResult:
 			var p ToolResultPayload
 			if err := decode(e, &p); err != nil {
 				return nil, err
 			}
-			m.Role, m.Content, m.ToolCallID, m.Name, m.Interrupted = RoleTool, p.Output, p.CallID, p.Name, p.Interrupted
+			m.Role, m.Content, m.ToolCallID, m.Name, m.Interrupted, m.Skipped = RoleTool, p.Output, p.CallID, p.Name, p.Interrupted, p.Skipped
 		case KindCompaction:
 			var p CompactionPayload
 			if err := decode(e, &p); err != nil {

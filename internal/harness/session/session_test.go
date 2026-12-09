@@ -76,6 +76,19 @@ func TestReplayReportsPendingAndCompaction(t *testing.T) {
 		t.Errorf("压缩之后不应保留等待结果的调用: %+v", r.Pending)
 	}
 
+	// 对话记录里要能看出哪条回复被截断、哪次调用因此没有执行。
+	marked := []Entry{
+		{Seq: 1, Kind: KindAssistantMessage, Payload: jsonRaw(`{"message":{"role":"assistant","tool_calls":[{"id":"a","name":"write_file"}]},"truncated":true}`)},
+		{Seq: 2, Kind: KindToolResult, Payload: jsonRaw(`{"call_id":"a","name":"write_file","output":"not run","skipped":true}`)},
+	}
+	msgs, err := Transcript(marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || !msgs[0].Truncated || msgs[0].Role != RoleAssistant || !msgs[1].Skipped || msgs[1].Role != RoleTool {
+		t.Errorf("对话记录应标出被截断的回复和没有执行的调用: %+v", msgs)
+	}
+
 	r, err = Replay(entries[:3])
 	if err != nil {
 		t.Fatal(err)
