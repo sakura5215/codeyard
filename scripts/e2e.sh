@@ -4,6 +4,9 @@
 #
 # Usage: bash scripts/e2e.sh
 # Requires: Docker dependencies from `make dev-up` (MySQL on 3307, Kafka on 9092), curl, go.
+# The model's commands run inside task containers by default (image SANDBOX_IMAGE, default
+# codeyard-sandbox; it is built from deploy/sandbox if missing). SANDBOX=local runs them on the
+# host instead, without isolation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,7 +17,14 @@ export ADMIN_TOKEN=dev-admin
 export DEFAULT_MODEL=fake-coder
 export DEFAULT_MAX_RUNTIME=120
 export LLM_BASE_URL=http://127.0.0.1:8001/v1
-export SANDBOX=local
+# SANDBOX=docker (default): the model's commands run in containers (no network, no capabilities,
+# a process limit). SANDBOX=local runs them on this host without isolation.
+export SANDBOX="${SANDBOX:-docker}"
+export SANDBOX_IMAGE="${SANDBOX_IMAGE:-codeyard-sandbox}"
+if [ "$SANDBOX" = docker ] && ! docker image inspect "$SANDBOX_IMAGE" > /dev/null 2>&1; then
+  echo "== building the task image $SANDBOX_IMAGE (deploy/sandbox) =="
+  docker build -q -t "$SANDBOX_IMAGE" deploy/sandbox
+fi
 export SANDBOX_ROOT=./data/workspaces
 export SESSION_ROOT=./data/sessions
 export WORKER_ID=demo-worker
@@ -31,6 +41,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== build done, starting processes (logs in data/logs) =="
+echo "commands run: $([ "$SANDBOX" = docker ] && echo "inside task containers ($SANDBOX_IMAGE)" || echo "on this host, without isolation")"
 # The fake model pauses before every streamed chunk (-slow), so one turn takes a few seconds.
 # That leaves time to send a message while a task is still running (step 9).
 ./bin/fakellm -port 8001 -slow 700ms > data/logs/fakellm.log 2>&1 & pids+=($!)

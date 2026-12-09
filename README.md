@@ -20,10 +20,31 @@ scripts/    端到端演示脚本
 make dev-up             启动本地依赖：Kafka（9092）和 MySQL（3307）
 make test               单元测试
 make test-integration  连接真实的 Kafka 和 MySQL 跑集成测试
+make test-docker       连接真实的 Docker 测试任务容器（先 docker build -t codeyard-sandbox deploy/sandbox）
+make test-linux        在 Linux 容器里跑单元测试：开发在 Windows 上，平台运行在 Linux 上
 make e2e                端到端演示：提交一个任务，看它在三个主题之间的消息流
 make build              编译
 make lint               静态检查
 ```
+
+## 任务在容器里执行
+
+模型的命令不直接在本机运行，而是在任务容器里执行。执行器默认使用 Docker，镜像由 `deploy/sandbox/Dockerfile` 构建：
+
+```
+docker build -t codeyard-sandbox deploy/sandbox
+```
+
+每个会话有一个容器，工作区目录挂载在容器的 `/workspace`：
+
+- 容器没有网络、没有任何特权、不能提升权限，同时存在的进程数有上限。
+- 命令到达时限后被结束，它带起来的后台进程也一起结束。
+- 文件工具只读写当前工作区里的文件，不顺着符号链接读写到工作区之外。
+- 任务结束后容器停掉、文件保留；同一会话的下一个任务在原来的目录上重新启动容器，接着上一次的文件继续做。
+
+开发时想在本机目录里直接执行命令，设置 `SANDBOX=local`。它不做隔离，不能用来运行不可信的代码。
+
+任务镜像里只需要有 `sh`、`timeout`（coreutils）和 `/proc`，可以换成别的镜像：通过 `SANDBOX_IMAGE` 指定默认镜像，或者在提交任务时为这个任务指定镜像。
 
 ## 接口
 

@@ -27,7 +27,10 @@ import (
 //	DEFAULT_MAX_RUNTIME=900       默认最长运行时间（秒）
 //	LLM_BASE_URL                  推理服务地址，例如 http://127.0.0.1:8001/v1
 //	LLM_API_KEY                   推理服务的密钥，可以为空
-//	SANDBOX=local|docker          worker 使用的沙箱后端，默认 local
+//	SANDBOX=docker|local          worker 使用的沙箱后端，默认 docker；local 只用于开发，不做隔离
+//	SANDBOX_IMAGE=codeyard-sandbox  任务镜像（docker build -t codeyard-sandbox deploy/sandbox）
+//	SANDBOX_CPUS、SANDBOX_MEMORY   每个任务容器的 CPU、内存上限，不设则不限制
+//	SANDBOX_USER                  任务容器运行所用的用户，形如 1000:1000；不设时用 worker 自己的用户
 //	SANDBOX_ROOT=./data/workspaces  工作区根目录
 //	SESSION_ROOT=./data/sessions    会话日志根目录（接入层查询会话时也要读它，多台机器时用共享目录）
 //	WORKSPACE_TTL=86400            任务结束后工作区保留的秒数，供用户接着上一次的结果继续；0 表示任务一结束就删除
