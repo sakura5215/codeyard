@@ -100,21 +100,23 @@ func scrubToken(err error, token string) error {
 	return errors.New(strings.ReplaceAll(err.Error(), token, "***"))
 }
 
-// shellInvocation 返回执行一条命令所用的程序和参数。
-//
-// 优先用 bash，模型熟悉 bash 语法；找不到 bash 时在 Windows 上退回 cmd。
+// shellProgram 是执行一条命令所用的程序和参数。
 type shellProgram struct {
 	name string
 	args []string
 }
 
 var findShellOnce = sync.OnceValue(func() shellProgram {
-	if runtime.GOOS == "windows" {
-		if _, err := exec.LookPath("bash"); err != nil {
-			return shellProgram{name: "cmd", args: []string{"/C"}}
+	// 优先用 bash，模型熟悉 bash 语法；没有 bash 时用 sh，都没有（Windows）才退回 cmd。
+	for _, candidate := range []shellProgram{{name: "bash", args: []string{"-c"}}, {name: "sh", args: []string{"-c"}}} {
+		if _, err := exec.LookPath(candidate.name); err == nil {
+			return candidate
 		}
 	}
-	return shellProgram{name: "bash", args: []string{"-c"}}
+	if runtime.GOOS == "windows" {
+		return shellProgram{name: "cmd", args: []string{"/C"}}
+	}
+	return shellProgram{name: "sh", args: []string{"-c"}}
 })
 
 func findShell() (string, []string) {
@@ -187,10 +189,96 @@ func randomID() string {
 	return fmt.Sprintf("%x", buf)
 }
 
-// 以下三个函数在宿主机目录上做文件操作，本地和 Docker 两种工作区共用。
+// realPath 把相对工作区的路径换成宿主机上的真实路径，并确认它仍在工作区里。
+//
+// resolvePath 只看字面：工作区里的链接（符号链接，Windows 上还有目录联接）可以指向工作区之外。
+// 任务代码能在工作区里建链接（比如 ln -s /etc/passwd link），之后文件工具如果顺着链接读写，
+// 读写的就是宿主机上的文件。所以这里先把路径上的链接都换成它们指向的位置，
+// 再检查结果是否还在工作区里。路径里还不存在的部分（比如正要写入的新文件）原样保留。
+func realPath(root, rel string) (string, error) {
+	full, err := resolvePath(root, rel)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := evalLinks(root)
+	if err != nil {
+		return "", fmt.Errorf("sandbox: 读取工作区目录: %w", err)
+	}
+	real, err := evalLinks(full)
+	if err != nil {
+		return "", fmt.Errorf("sandbox: 读取 %s: %w", rel, err)
+	}
+	if !withinDir(realRoot, real) {
+		return "", fmt.Errorf("sandbox: 不允许访问工作区之外的路径 %s", rel)
+	}
+	return real, nil
+}
+
+// maxLinks 是解析一条路径时最多跟随的链接数，超过视为链接成环。
+const maxLinks = 40
+
+// evalLinks 把 path 上的链接逐级换成它们指向的位置，返回等价的真实路径。
+// 不用 filepath.EvalSymlinks：它要求路径已经存在，而这里要写入的文件往往还不存在。
+// 路径里还不存在的部分原样保留。
+func evalLinks(path string) (string, error) {
+	sep := string(filepath.Separator)
+	for links := 0; ; links++ {
+		path = filepath.Clean(path)
+		vol := filepath.VolumeName(path)
+		// parts 是卷名之后的各级目录；绝对路径在类 Unix 系统上从根目录开始拼。
+		parts := strings.Split(strings.TrimPrefix(path[len(vol):], sep), sep)
+		// 绝对路径从根目录开始拼：类 Unix 系统的根是 "/"，Windows 的根是 "D://"。
+		// 只用卷名（"D:"）去拼会得到 "D:code" 这样的路径，它相对当前目录，指向别处。
+		cur := vol
+		if strings.HasPrefix(path[len(vol):], sep) {
+			cur = vol + sep
+		}
+		restart := false
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			next := filepath.Join(cur, part)
+			target, err := os.Readlink(next)
+			if err == nil {
+				if links == maxLinks {
+					return "", fmt.Errorf("sandbox: %s 上的链接层数过多", path)
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(cur, target)
+				}
+				if rest := strings.Join(parts[i+1:], sep); rest != "" {
+					target = target + sep + rest
+				}
+				path = target
+				restart = true
+				break
+			}
+			cur = next
+		}
+		if !restart {
+			return cur, nil
+		}
+	}
+}
+
+// withinDir 判断 path 是否在 dir 之内（含 dir 本身）。
+func withinDir(dir, path string) bool {
+	// Windows 的路径不区分大小写，同一个目录的大小写写法可能不同。
+	if runtime.GOOS == "windows" {
+		dir, path = strings.ToLower(dir), strings.ToLower(path)
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// 以下四个函数在宿主机目录上做文件操作，本地和 Docker 两种工作区共用。
 
 func readWorkspaceFile(root, rel string) ([]byte, error) {
-	full, err := resolvePath(root, rel)
+	full, err := realPath(root, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +290,7 @@ func readWorkspaceFile(root, rel string) ([]byte, error) {
 }
 
 func writeWorkspaceFile(root, rel string, content []byte) error {
-	full, err := resolvePath(root, rel)
+	full, err := realPath(root, rel)
 	if err != nil {
 		return err
 	}
@@ -216,7 +304,7 @@ func writeWorkspaceFile(root, rel string, content []byte) error {
 }
 
 func deleteWorkspaceFile(root, rel string) error {
-	full, err := resolvePath(root, rel)
+	full, err := realPath(root, rel)
 	if err != nil {
 		return err
 	}
@@ -228,7 +316,7 @@ func deleteWorkspaceFile(root, rel string) error {
 
 // listWorkspaceDir 列出目录内容并按名字排序，根目录下隐藏 .git。
 func listWorkspaceDir(root, rel string) ([]FileInfo, error) {
-	full, err := resolvePath(root, rel)
+	full, err := realPath(root, rel)
 	if err != nil {
 		return nil, err
 	}

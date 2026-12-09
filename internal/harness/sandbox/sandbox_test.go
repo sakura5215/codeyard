@@ -3,9 +3,11 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +153,89 @@ func TestWithTokenAndScrub(t *testing.T) {
 	scrubbed := scrubToken(errors.New("failed to clone https://oauth2:secret@github.com/o/r.git"), "secret")
 	if strings.Contains(scrubbed.Error(), "secret") {
 		t.Errorf("错误信息里不应残留凭据: %v", scrubbed)
+	}
+}
+
+// makeLink 在 link 处建一个指向 target 的链接。
+// Windows 上创建符号链接需要管理员权限或开发者模式，没有权限时改用目录联接（junction）：
+// 它同样是一个指向别处的目录入口，效果相同。
+func makeLink(t *testing.T, target, link string) error {
+	t.Helper()
+	if err := os.Symlink(target, link); err == nil {
+		return nil
+	} else if runtime.GOOS != "windows" {
+		return err
+	}
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, out)
+	}
+	return nil
+}
+
+// 工作区里的符号链接可以指向工作区之外。文件工具在宿主机上读写时不能顺着链接出去。
+func TestFileToolsDoNotFollowLinksOutOfTheWorkspace(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	b := NewLocalBackend(root)
+	ws, err := b.Prepare(ctx, "t-links", WorkspaceSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close(ctx)
+	dir := workspaceDir(root, "t-links")
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(outside)
+	if err := makeLink(t, outside, filepath.Join(dir, "dirlink")); err != nil {
+		t.Skipf("这台机器上不能创建链接，跳过: %v", err)
+	}
+	if err := ws.WriteFile(ctx, "dirlink/new.txt", []byte("x")); err == nil {
+		t.Errorf("经由指向工作区之外的目录链接写入应被拒绝")
+	}
+	if err := ws.WriteFile(ctx, "dirlink", []byte("x")); err == nil {
+		t.Errorf("写入指向工作区之外的目录链接应被拒绝")
+	}
+	if _, err := ws.ListDir(ctx, "dirlink"); err == nil {
+		t.Errorf("列出指向工作区之外的目录链接应被拒绝")
+	}
+	// Windows 上不能创建文件链接，用一个目录里的文件代替验证读取。
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("/etc/passwd", filepath.Join(dir, "filelink")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ws.ReadFile(ctx, "filelink"); err == nil {
+			t.Errorf("读取指向工作区之外的符号链接应被拒绝")
+		}
+	}
+	// 指向工作区之内的链接照常可用。
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "real.txt"), []byte("inside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeLink(t, filepath.Join(dir, "sub"), filepath.Join(dir, "insidelink")); err != nil {
+		t.Skipf("这台机器上不能创建链接，跳过: %v", err)
+	}
+	if data, err := ws.ReadFile(ctx, "insidelink/real.txt"); err != nil || string(data) != "inside" {
+		t.Errorf("指向工作区之内的链接应能读取: %v %q", err, data)
+	}
+}
+
+// 路径解析在不同系统上都要得到完整的绝对路径（Windows 上卷名后面必须跟根目录）。
+func TestEvalLinksKeepsTheAbsolutePath(t *testing.T) {
+	root, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := evalLinks(filepath.Join(root, "a", "b.txt"))
+	if err != nil || got != filepath.Join(root, "a", "b.txt") {
+		t.Errorf("没有链接时原样返回绝对路径: %q %v", got, err)
+	}
+	if got, err := evalLinks(root); err != nil || got != root {
+		t.Errorf("根目录本身: %q %v", got, err)
 	}
 }

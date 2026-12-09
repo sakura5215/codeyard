@@ -138,7 +138,8 @@ func TestOtherRequestErrorsDoNotTriggerCompaction(t *testing.T) {
 		llmtest.Turn{Text: "此前的摘要"},
 	)
 	sink := &memSink{}
-	res, _, _ := startRun(t, fake, Config{Model: "fake", ContextWindow: smallWindow}, Options{}, sink)
+	// 窗口给足：这条测试只关心"不是放不下的错误"，对话本身不应大到触发按期压缩。
+	res, _, _ := startRun(t, fake, Config{Model: "fake", ContextWindow: 200000}, Options{}, sink)
 	if res.Status != StatusFailed || !strings.Contains(res.Err.Error(), "密钥无效") {
 		t.Fatalf("普通错误应以失败结束: %+v", res)
 	}
