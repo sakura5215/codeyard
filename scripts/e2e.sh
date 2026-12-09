@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# End-to-end demo: start the fake model, the three processes and a message-flow dump,
+# submit one task, and print everything that happens to it.
+#
+# Usage: bash scripts/e2e.sh
+# Requires: Docker dependencies from `make dev-up` (MySQL on 3307, Kafka on 9092), curl, go.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export MYSQL_DSN='root:sakura@tcp(127.0.0.1:3307)/codeyard?parseTime=true&charset=utf8mb4&loc=Local'
+export KAFKA_BROKERS=127.0.0.1:9092
+export GATEWAY_ADDR=127.0.0.1:8080
+export ADMIN_TOKEN=dev-admin
+export DEFAULT_MODEL=fake-coder
+export DEFAULT_MAX_RUNTIME=120
+export LLM_BASE_URL=http://127.0.0.1:8001/v1
+export SANDBOX=local
+export SANDBOX_ROOT=./data/workspaces
+export SESSION_ROOT=./data/sessions
+export WORKER_ID=demo-worker
+export LOG_LEVEL=warn
+
+mkdir -p data/logs bin
+go build -o bin/ ./cmd/gateway ./cmd/worker ./cmd/billing ./cmd/fakellm ./cmd/flowdump
+
+pids=()
+cleanup() {
+  for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "== build done, starting processes (logs in data/logs) =="
+# The fake model pauses before every streamed chunk (-slow), so one turn takes a few seconds:/n# that leaves time to send a message while a task is still running (step 9).
+./bin/fakellm -port 8001 -slow 700ms > data/logs/fakellm.log 2>&1 & pids+=($!)
+./bin/billing > data/logs/billing.log 2>&1 & pids+=($!)
+./bin/worker > data/logs/worker.log 2>&1 & pids+=($!)
+./bin/gateway > data/logs/gateway.log 2>&1 & pids+=($!)
+
+for i in $(seq 1 40); do
+  if curl -sf http://127.0.0.1:8080/healthz > /dev/null; then break; fi
+  sleep 0.5
+done
+curl -sf http://127.0.0.1:8080/healthz > /dev/null || { echo "gateway did not start"; exit 1; }
+
+# Wait until every consumer group has joined before submitting, so the dump sees the whole flow.
+sleep 4
+./bin/flowdump -brokers 127.0.0.1:9092 -newest > data/logs/flow.log 2>&1 & pids+=($!)
+sleep 2
+
+echo "== 1. set the price of the model (credits per million tokens) =="
+curl -sf -X POST http://127.0.0.1:8080/v1/admin/prices \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"fake-coder","prompt_per_million":2000,"cached_per_million":200,"completion_per_million":6000}'
+echo
+
+echo "== 2. create a tenant and get an API key =="
+run_id="demo-$(date +%s)"
+tenant=$(curl -sf -X POST http://127.0.0.1:8080/v1/admin/tenants \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$run_id\",\"quota_limit\":100000}")
+echo "$tenant"
+key=$(echo "$tenant" | sed -E 's/.*"secret":"([^"]+)".*/\1/')
+
+echo "== 3. submit a task =="
+submitted=$(curl -sf -X POST http://127.0.0.1:8080/v1/tasks \
+  -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d "{\"idempotency_key\":\"$run_id\",\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+echo "$submitted"
+task=$(echo "$submitted" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+
+echo "== 4. follow the task's progress events (server push) =="
+curl -sN --max-time 25 "http://127.0.0.1:8080/v1/tasks/$task/events" -H "Authorization: Bearer $key" | grep --line-buffered -E '^(id|event|data)' || true
+
+echo "== 5. final task record =="
+curl -sf "http://127.0.0.1:8080/v1/tasks/$task" -H "Authorization: Bearer $key"
+echo
+# The ledger is written by the billing process as usage events arrive; give it a moment.
+sleep 3
+echo "== 6. usage ledger (one row per model request) and account (charged per request) =="
+curl -sf "http://127.0.0.1:8080/v1/tasks/$task/usage" -H "Authorization: Bearer $key"
+echo
+curl -sf "http://127.0.0.1:8080/v1/account" -H "Authorization: Bearer $key"
+echo
+
+echo "== 7. a tenant whose quota runs out mid-task: the task stops instead of going negative =="
+submit() {
+  curl -sf -X POST http://127.0.0.1:8080/v1/tasks -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
+    -d "{\"idempotency_key\":\"$1\",\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+    | sed -E 's/.*"id":"([^"]+)".*/\1/'
+}
+new_tenant() {
+  created=$(curl -sf -X POST http://127.0.0.1:8080/v1/admin/tenants -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"$1\",\"quota_limit\":$2}")
+  # 函数在子进程里运行，没法把租户标识交还给脚本：写进文件，后面调整额度时读它。
+  echo "$created" | sed -E 's/.*"tenant_id":"([^"]+)".*/\1/' > "data/logs/tenant-$1.id"
+  echo "$created" | sed -E 's/.*"secret":"([^"]+)".*/\1/'
+}
+# wait_done polls a task until it has finished.
+wait_done() {
+  for _ in $(seq 1 80); do
+    st=$(curl -sf "http://127.0.0.1:8080/v1/tasks/$1" -H "Authorization: Bearer $2" | grep -o '"status":"[a-z_]*"' | head -1 | cut -d'"' -f4)
+    case "$st" in succeeded|failed|cancelled) return 0;; esac
+    sleep 0.5
+  done
+  echo "task $1 did not finish in time"; return 1
+}
+# Before each request the worker estimates its cost from the prompt size and the maximum output.
+# A tenant with 1 credit left cannot afford even the first request, and the failure says how much
+# that request was estimated to cost. Use it to size the next tenant.
+probe_key=$(new_tenant "$run_id-probe" 1)
+probe_task=$(submit "$run_id-probe" "$probe_key")
+sleep 5
+estimate=$(curl -sf "http://127.0.0.1:8080/v1/tasks/$probe_task" -H "Authorization: Bearer $probe_key" \
+  | sed -E 's/.*"last_error":"[^"]*预计花费 ([0-9]+) 积分.*/\1/')
+echo "estimated cost of one request: $estimate credits"
+# Two credits above the estimate: the first request goes out and is charged by actual usage (3 credits).
+# What is left is now below the estimate of the next request, so the task stops there.
+small_key=$(new_tenant "$run_id-small" $((estimate + 2)))
+small_task=$(submit "$run_id-small" "$small_key")
+wait_done "$small_task" "$small_key"
+# The task record says how the task ended: "stopped" is not an error. It names the reason and says the user may continue.
+curl -sf "http://127.0.0.1:8080/v1/tasks/$small_task" -H "Authorization: Bearer $small_key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"outcome":\{[^}]*"kind":"([a-z_]+)"[^}]*"reason_code":"([a-z_]+)"[^}]*"reason":"([^"]*)"[^}]*"can_continue":(true|false).*/status=\1  kind=\2  reason_code=\3  reason=\4  can_continue=\5/'
+echo
+curl -sf "http://127.0.0.1:8080/v1/account" -H "Authorization: Bearer $small_key"
+echo
+# The task stopped, but its work is kept: the file it wrote before stopping is still in its workspace.
+echo "file written before the stop is still in the workspace:"
+cat "data/workspaces/codeyard-$small_task/hello.py"
+
+echo "== 8. the user tops up and asks to continue: a new task picks up in the same session =="
+curl -sf -X PUT "http://127.0.0.1:8080/v1/admin/tenants/$(cat "data/logs/tenant-$run_id-small.id")/quota" \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' -d '{"quota_limit":100000}' > /dev/null
+continued=$(curl -sf -X POST "http://127.0.0.1:8080/v1/tasks/$small_task/continue" \
+  -H "Authorization: Bearer $small_key" -H 'Content-Type: application/json' \
+  -d '{"instruction":"继续上一个回答的后续吧"}' | sed -E 's/.*"id":"([^"]+)".*/\1/')
+echo "continued as a new task: $continued (same session as $small_task)"
+wait_done "$continued" "$small_key"
+continued_json=$(curl -sf "http://127.0.0.1:8080/v1/tasks/$continued" -H "Authorization: Bearer $small_key")
+echo "status=$(echo "$continued_json" | grep -o '"status":"[a-z_]*"' | head -1 | cut -d'"' -f4)  output=$(echo "$continued_json" | sed -E 's/.*"output":"([^"]*)".*/\1/')"
+curl -sf "http://127.0.0.1:8080/v1/account" -H "Authorization: Bearer $small_key"
+echo
+# The session shows the whole conversation across both tasks: the first run up to the stop,
+# the note about why it stopped, the new request, and the rest of the work.
+curl -sf "http://127.0.0.1:8080/v1/sessions/$small_task" -H "Authorization: Bearer $small_key" > data/logs/session.json
+echo "conversation so far (role sequence): $(grep -o '"role":"[a-z]*"' data/logs/session.json | cut -d'"' -f4 | tr '\n' ' ')"
+echo "full session record: data/logs/session.json"
+
+echo "== 9. the user sends a message while a task is still running: it is queued, then handed to the model =="
+steer_task=$(submit "$run_id-steer" "$key")
+# Turn 1 is still streaming at this point.
+sleep 2
+curl -s -o data/logs/steer.json -w 'send message while the task runs: HTTP %{http_code}\n' -X POST "http://127.0.0.1:8080/v1/tasks/$steer_task/continue" \
+  -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d '{"instruction":"顺便也写一个 goodbye.py"}'
+echo "queued message: $(sed -E 's/.*"message":\{[^}]*"status":"([a-z]+)".*/status=\1/' data/logs/steer.json)"
+# The running task is not interrupted: it finishes its current turn, then reads the queue before its next model request.
+wait_done "$steer_task" "$key"
+curl -sf "http://127.0.0.1:8080/v1/tasks/$steer_task" -H "Authorization: Bearer $key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
+echo
+# Nothing is left waiting: the model has seen the message.
+curl -sf "http://127.0.0.1:8080/v1/sessions/$steer_task" -H "Authorization: Bearer $key" > data/logs/steer-session.json
+echo "messages still waiting in the queue: $(grep -o '"pending_messages":\[[^]]*\]' data/logs/steer-session.json | grep -o '"id"' | wc -l)"
+echo "(the fake model restates the message in its final answer; see user_message_delivered in the message flow below)"
+
+echo "== message flow (what travelled through Kafka, in arrival order) =="
+cat data/logs/flow.log
