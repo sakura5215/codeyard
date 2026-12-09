@@ -1,0 +1,12 @@
+/bin/
+/.workbuddy/
+/data/
+/.idea/
+*.iml
+*.exe
+*.test
+*.out
+*.log
+.env
+*.local.yaml
+/tmp/
