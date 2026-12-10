@@ -30,9 +30,20 @@ if ! docker image inspect codeyard-sandbox > /dev/null 2>&1; then
   docker build -q -t codeyard-sandbox deploy/sandbox
 fi
 
+# kind 导入镜像时会先导出一份镜像包，放在它认定的系统临时目录里（名字以 images-tar 开头的文件夹），
+# 导入完成后本应自己删掉，但在 Windows 上会留下来，每导入一次多占几百 MB。
+# 这里把导入时的临时目录指到项目自己的 data/tmp（不进版本库），导入之后清掉里面新建的文件夹；
+# 脚本中途退出时也会清理。只删这个目录里以 images-tar 开头的文件夹。
+load_tmp="data/tmp"
+mkdir -p "$load_tmp"
+# kind 是 Windows 程序，临时目录要给它 Windows 能识别的写法。
+load_tmp_abs="$(pwd -W 2>/dev/null || pwd)/$load_tmp"
+cleanup_tar_dirs() { rm -rf "$load_tmp"/images-tar*; }
+trap cleanup_tar_dirs EXIT
+
 # load_image 把一个本机镜像放进 kind 集群的每个节点，节点上的任务 pod 就能直接用它，不需要从外网拉取。
 load_image() {
-  if kind load docker-image "$1" --name codeyard > /dev/null 2>&1; then
+  if TEMP="$load_tmp_abs" TMP="$load_tmp_abs" kind load docker-image "$1" --name codeyard > /dev/null 2>&1; then
     echo "loaded $1"
     return
   fi
@@ -50,6 +61,7 @@ if [ "${1:-}" = "--load" ]; then
   echo "== loading images into the kind cluster =="
   for image in codeyard-platform codeyard-sandbox apache/kafka:3.9.0 mysql:8.0; do
     load_image "$image"
+    cleanup_tar_dirs
   done
 fi
 echo "== done =="
