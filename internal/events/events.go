@@ -29,6 +29,8 @@ const (
 	TypeRunCancelled   Type = "run_cancelled"   // 任务被取消
 	// TypeMessageDelivered 表示用户在任务进行期间发来的消息已经交给了模型。
 	TypeMessageDelivered Type = "user_message_delivered"
+	// TypeAgentReport 表示一个子智能体的结果交到了主智能体手里。
+	TypeAgentReport Type = "agent_report"
 )
 
 // AllTypes 列出全部事件种类，顺序即文档顺序。
@@ -41,6 +43,7 @@ var AllTypes = []Type{
 	TypeCompacted,
 	TypeCreditsCharged,
 	TypeMessageDelivered,
+	TypeAgentReport,
 	TypeRunFinished,
 	TypeRunStopped,
 	TypeRunFailed,
@@ -71,12 +74,36 @@ func New(taskID string, seq int, typ Type, at time.Time, payload any) (Event, er
 	if payload == nil {
 		return ev, nil
 	}
+	// 已经是 JSON 的内容原样使用。json.RawMessage 放在 any 里再序列化会被当成一串字节编码成 base64，所以要在这里接住。
+	switch p := payload.(type) {
+	case json.RawMessage:
+		ev.Payload = append([]byte(nil), p...)
+		return ev, nil
+	case []byte:
+		ev.Payload = append([]byte(nil), p...)
+		return ev, nil
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return Event{}, fmt.Errorf("events: 序列化 %s 事件的 payload: %w", typ, err)
 	}
 	ev.Payload = raw
 	return ev, nil
+}
+
+// AgentOf 返回一条事件是哪个子智能体产生的。主智能体产生的事件两个返回值都为空。
+//
+// 子智能体产生的各类事件（一轮开始、文字片段、工具调用、扣费等）在 payload 里多出两个字段：
+// agent 是子智能体的标识，agent_name 是它的名字。同一种事件对主智能体和子智能体结构相同，只是多这两个字段。
+func (e Event) AgentOf() (id, name string) {
+	var a struct {
+		Agent     string `json:"agent"`
+		AgentName string `json:"agent_name"`
+	}
+	if err := json.Unmarshal(e.Payload, &a); err != nil {
+		return "", ""
+	}
+	return a.Agent, a.AgentName
 }
 
 // Decode 把事件的 payload 解析到 v 指向的结构。
@@ -155,6 +182,8 @@ type CompactedPayload struct {
 type CreditsChargedPayload struct {
 	Turn int    `json:"turn"`
 	Kind string `json:"kind"` // model（模型请求） / compaction（生成摘要）
+	// Agent 是发出这次请求的子智能体的标识；主智能体的请求为空。
+	Agent string `json:"agent,omitempty"`
 	// Credits 是这次请求按单价算出的花费。
 	Credits int64 `json:"credits"`
 	// Charged 是实际从额度里扣掉的积分。它小于 Credits 说明额度已经用尽：
@@ -204,6 +233,20 @@ type MessageDeliveredPayload struct {
 	// MessageID 是这条消息的标识，与发消息接口返回的标识相同。
 	MessageID string `json:"message_id"`
 	Turn      int    `json:"turn"`
+}
+
+// AgentReportPayload 是子智能体的结果交给主智能体时的事件内容。
+//
+// 子智能体产生的其他事件（一轮开始、文字片段、工具调用、扣费等）结构上与主智能体的同类事件相同，
+// 只是在 payload 里多出 agent 和 agent_name 两个字段，用 Event.AgentOf 取出。
+type AgentReportPayload struct {
+	Turn int `json:"turn"`
+	// Agent 是子智能体的标识，AgentName 是它的名字。
+	Agent     string `json:"agent"`
+	AgentName string `json:"agent_name"`
+	// Status 是这一次的结束方式：completed（已完成）、failed、max_turns、timeout、quota_exhausted、cancelled，
+	// 另外还有 interrupted（结果未知：执行器在它运行期间中断）。
+	Status string `json:"status"`
 }
 
 // Sink 是事件输出口。harness 只依赖这个接口，由外部决定事件去哪里：

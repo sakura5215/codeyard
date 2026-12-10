@@ -51,7 +51,12 @@ type Event struct {
 	//	*Event_RunFailed
 	//	*Event_RunCancelled
 	//	*Event_RawPayload
-	Payload       isEvent_Payload `protobuf_oneof:"payload"`
+	//	*Event_AgentReport
+	Payload isEvent_Payload `protobuf_oneof:"payload"`
+	// 这条事件由哪个子智能体产生（标识和名字）。主智能体产生的事件两者都为空。
+	// 一个任务里可以有一个主智能体和几个子智能体同时运行，它们的事件按产生的先后混在一起，靠这两个字段区分。
+	Agent         string `protobuf:"bytes,18,opt,name=agent,proto3" json:"agent,omitempty"`
+	AgentName     string `protobuf:"bytes,19,opt,name=agent_name,json=agentName,proto3" json:"agent_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -238,6 +243,29 @@ func (x *Event) GetRawPayload() *structpb.Struct {
 	return nil
 }
 
+func (x *Event) GetAgentReport() *AgentReport {
+	if x != nil {
+		if x, ok := x.Payload.(*Event_AgentReport); ok {
+			return x.AgentReport
+		}
+	}
+	return nil
+}
+
+func (x *Event) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
+func (x *Event) GetAgentName() string {
+	if x != nil {
+		return x.AgentName
+	}
+	return ""
+}
+
 type isEvent_Payload interface {
 	isEvent_Payload()
 }
@@ -295,6 +323,10 @@ type Event_RawPayload struct {
 	RawPayload *structpb.Struct `protobuf:"bytes,17,opt,name=raw_payload,json=rawPayload,proto3,oneof"`
 }
 
+type Event_AgentReport struct {
+	AgentReport *AgentReport `protobuf:"bytes,20,opt,name=agent_report,json=agentReport,proto3,oneof"`
+}
+
 func (*Event_TurnStarted) isEvent_Payload() {}
 
 func (*Event_TextDelta) isEvent_Payload() {}
@@ -321,6 +353,80 @@ func (*Event_RunCancelled) isEvent_Payload() {}
 
 func (*Event_RawPayload) isEvent_Payload() {}
 
+func (*Event_AgentReport) isEvent_Payload() {}
+
+// 一个子智能体把结果交给了主智能体。
+type AgentReport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Turn  int32                  `protobuf:"varint,1,opt,name=turn,proto3" json:"turn,omitempty"`
+	// 子智能体的标识和名字。
+	Agent     string `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
+	AgentName string `protobuf:"bytes,3,opt,name=agent_name,json=agentName,proto3" json:"agent_name,omitempty"`
+	// 这一次的结束方式：completed、failed、max_turns、timeout、quota_exhausted、cancelled，
+	// 另外还有 interrupted（结果未知：执行器在它运行期间中断）。
+	Status        string `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentReport) Reset() {
+	*x = AgentReport{}
+	mi := &file_codeyard_v1_events_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentReport) ProtoMessage() {}
+
+func (x *AgentReport) ProtoReflect() protoreflect.Message {
+	mi := &file_codeyard_v1_events_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentReport.ProtoReflect.Descriptor instead.
+func (*AgentReport) Descriptor() ([]byte, []int) {
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AgentReport) GetTurn() int32 {
+	if x != nil {
+		return x.Turn
+	}
+	return 0
+}
+
+func (x *AgentReport) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
+func (x *AgentReport) GetAgentName() string {
+	if x != nil {
+		return x.AgentName
+	}
+	return ""
+}
+
+func (x *AgentReport) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
 // 一轮开始。
 type TurnStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -331,7 +437,7 @@ type TurnStarted struct {
 
 func (x *TurnStarted) Reset() {
 	*x = TurnStarted{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[1]
+	mi := &file_codeyard_v1_events_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -343,7 +449,7 @@ func (x *TurnStarted) String() string {
 func (*TurnStarted) ProtoMessage() {}
 
 func (x *TurnStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[1]
+	mi := &file_codeyard_v1_events_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -356,7 +462,7 @@ func (x *TurnStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnStarted.ProtoReflect.Descriptor instead.
 func (*TurnStarted) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{1}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *TurnStarted) GetTurn() int32 {
@@ -377,7 +483,7 @@ type TextDelta struct {
 
 func (x *TextDelta) Reset() {
 	*x = TextDelta{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[2]
+	mi := &file_codeyard_v1_events_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -389,7 +495,7 @@ func (x *TextDelta) String() string {
 func (*TextDelta) ProtoMessage() {}
 
 func (x *TextDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[2]
+	mi := &file_codeyard_v1_events_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -402,7 +508,7 @@ func (x *TextDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextDelta.ProtoReflect.Descriptor instead.
 func (*TextDelta) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{2}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *TextDelta) GetTurn() int32 {
@@ -433,7 +539,7 @@ type ToolCalled struct {
 
 func (x *ToolCalled) Reset() {
 	*x = ToolCalled{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[3]
+	mi := &file_codeyard_v1_events_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -445,7 +551,7 @@ func (x *ToolCalled) String() string {
 func (*ToolCalled) ProtoMessage() {}
 
 func (x *ToolCalled) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[3]
+	mi := &file_codeyard_v1_events_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -458,7 +564,7 @@ func (x *ToolCalled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCalled.ProtoReflect.Descriptor instead.
 func (*ToolCalled) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{3}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ToolCalled) GetTurn() int32 {
@@ -509,7 +615,7 @@ type ToolFinished struct {
 
 func (x *ToolFinished) Reset() {
 	*x = ToolFinished{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[4]
+	mi := &file_codeyard_v1_events_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -521,7 +627,7 @@ func (x *ToolFinished) String() string {
 func (*ToolFinished) ProtoMessage() {}
 
 func (x *ToolFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[4]
+	mi := &file_codeyard_v1_events_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -534,7 +640,7 @@ func (x *ToolFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolFinished.ProtoReflect.Descriptor instead.
 func (*ToolFinished) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{4}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ToolFinished) GetTurn() int32 {
@@ -596,7 +702,7 @@ type TurnCompleted struct {
 
 func (x *TurnCompleted) Reset() {
 	*x = TurnCompleted{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[5]
+	mi := &file_codeyard_v1_events_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -608,7 +714,7 @@ func (x *TurnCompleted) String() string {
 func (*TurnCompleted) ProtoMessage() {}
 
 func (x *TurnCompleted) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[5]
+	mi := &file_codeyard_v1_events_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -621,7 +727,7 @@ func (x *TurnCompleted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnCompleted.ProtoReflect.Descriptor instead.
 func (*TurnCompleted) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{5}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TurnCompleted) GetTurn() int32 {
@@ -645,7 +751,7 @@ type Compacted struct {
 
 func (x *Compacted) Reset() {
 	*x = Compacted{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[6]
+	mi := &file_codeyard_v1_events_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -657,7 +763,7 @@ func (x *Compacted) String() string {
 func (*Compacted) ProtoMessage() {}
 
 func (x *Compacted) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[6]
+	mi := &file_codeyard_v1_events_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -670,7 +776,7 @@ func (x *Compacted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Compacted.ProtoReflect.Descriptor instead.
 func (*Compacted) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{6}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Compacted) GetTurn() int32 {
@@ -718,7 +824,7 @@ type CreditsCharged struct {
 
 func (x *CreditsCharged) Reset() {
 	*x = CreditsCharged{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[7]
+	mi := &file_codeyard_v1_events_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -730,7 +836,7 @@ func (x *CreditsCharged) String() string {
 func (*CreditsCharged) ProtoMessage() {}
 
 func (x *CreditsCharged) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[7]
+	mi := &file_codeyard_v1_events_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -743,7 +849,7 @@ func (x *CreditsCharged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreditsCharged.ProtoReflect.Descriptor instead.
 func (*CreditsCharged) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{7}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CreditsCharged) GetTurn() int32 {
@@ -793,7 +899,7 @@ type UserMessageDelivered struct {
 
 func (x *UserMessageDelivered) Reset() {
 	*x = UserMessageDelivered{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[8]
+	mi := &file_codeyard_v1_events_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -805,7 +911,7 @@ func (x *UserMessageDelivered) String() string {
 func (*UserMessageDelivered) ProtoMessage() {}
 
 func (x *UserMessageDelivered) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[8]
+	mi := &file_codeyard_v1_events_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -818,7 +924,7 @@ func (x *UserMessageDelivered) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserMessageDelivered.ProtoReflect.Descriptor instead.
 func (*UserMessageDelivered) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{8}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *UserMessageDelivered) GetMessageId() string {
@@ -846,7 +952,7 @@ type RunFinished struct {
 
 func (x *RunFinished) Reset() {
 	*x = RunFinished{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[9]
+	mi := &file_codeyard_v1_events_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -858,7 +964,7 @@ func (x *RunFinished) String() string {
 func (*RunFinished) ProtoMessage() {}
 
 func (x *RunFinished) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[9]
+	mi := &file_codeyard_v1_events_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -871,7 +977,7 @@ func (x *RunFinished) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunFinished.ProtoReflect.Descriptor instead.
 func (*RunFinished) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{9}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RunFinished) GetTurns() int32 {
@@ -903,7 +1009,7 @@ type RunStopped struct {
 
 func (x *RunStopped) Reset() {
 	*x = RunStopped{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[10]
+	mi := &file_codeyard_v1_events_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -915,7 +1021,7 @@ func (x *RunStopped) String() string {
 func (*RunStopped) ProtoMessage() {}
 
 func (x *RunStopped) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[10]
+	mi := &file_codeyard_v1_events_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -928,7 +1034,7 @@ func (x *RunStopped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunStopped.ProtoReflect.Descriptor instead.
 func (*RunStopped) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{10}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RunStopped) GetTurns() int32 {
@@ -971,7 +1077,7 @@ type RunFailed struct {
 
 func (x *RunFailed) Reset() {
 	*x = RunFailed{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[11]
+	mi := &file_codeyard_v1_events_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -983,7 +1089,7 @@ func (x *RunFailed) String() string {
 func (*RunFailed) ProtoMessage() {}
 
 func (x *RunFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[11]
+	mi := &file_codeyard_v1_events_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -996,7 +1102,7 @@ func (x *RunFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunFailed.ProtoReflect.Descriptor instead.
 func (*RunFailed) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{11}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RunFailed) GetTurns() int32 {
@@ -1031,7 +1137,7 @@ type RunCancelled struct {
 
 func (x *RunCancelled) Reset() {
 	*x = RunCancelled{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[12]
+	mi := &file_codeyard_v1_events_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1043,7 +1149,7 @@ func (x *RunCancelled) String() string {
 func (*RunCancelled) ProtoMessage() {}
 
 func (x *RunCancelled) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[12]
+	mi := &file_codeyard_v1_events_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1056,7 +1162,7 @@ func (x *RunCancelled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCancelled.ProtoReflect.Descriptor instead.
 func (*RunCancelled) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{12}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RunCancelled) GetTurns() int32 {
@@ -1077,7 +1183,7 @@ var File_codeyard_v1_events_proto protoreflect.FileDescriptor
 
 const file_codeyard_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"\x18codeyard/v1/events.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc5\a\n" +
+	"\x18codeyard/v1/events.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb9\b\n" +
 	"\x05Event\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x12\n" +
@@ -1101,8 +1207,18 @@ const file_codeyard_v1_events_proto_rawDesc = "" +
 	"run_failed\x18\x0f \x01(\v2\x16.codeyard.v1.RunFailedH\x00R\trunFailed\x12@\n" +
 	"\rrun_cancelled\x18\x10 \x01(\v2\x19.codeyard.v1.RunCancelledH\x00R\frunCancelled\x12:\n" +
 	"\vraw_payload\x18\x11 \x01(\v2\x17.google.protobuf.StructH\x00R\n" +
-	"rawPayloadB\t\n" +
-	"\apayload\"!\n" +
+	"rawPayload\x12=\n" +
+	"\fagent_report\x18\x14 \x01(\v2\x18.codeyard.v1.AgentReportH\x00R\vagentReport\x12\x14\n" +
+	"\x05agent\x18\x12 \x01(\tR\x05agent\x12\x1d\n" +
+	"\n" +
+	"agent_name\x18\x13 \x01(\tR\tagentNameB\t\n" +
+	"\apayload\"n\n" +
+	"\vAgentReport\x12\x12\n" +
+	"\x04turn\x18\x01 \x01(\x05R\x04turn\x12\x14\n" +
+	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x1d\n" +
+	"\n" +
+	"agent_name\x18\x03 \x01(\tR\tagentName\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\"!\n" +
 	"\vTurnStarted\x12\x12\n" +
 	"\x04turn\x18\x01 \x01(\x05R\x04turn\"5\n" +
 	"\tTextDelta\x12\x12\n" +
@@ -1168,51 +1284,53 @@ func file_codeyard_v1_events_proto_rawDescGZIP() []byte {
 	return file_codeyard_v1_events_proto_rawDescData
 }
 
-var file_codeyard_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_codeyard_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_codeyard_v1_events_proto_goTypes = []any{
 	(*Event)(nil),                 // 0: codeyard.v1.Event
-	(*TurnStarted)(nil),           // 1: codeyard.v1.TurnStarted
-	(*TextDelta)(nil),             // 2: codeyard.v1.TextDelta
-	(*ToolCalled)(nil),            // 3: codeyard.v1.ToolCalled
-	(*ToolFinished)(nil),          // 4: codeyard.v1.ToolFinished
-	(*TurnCompleted)(nil),         // 5: codeyard.v1.TurnCompleted
-	(*Compacted)(nil),             // 6: codeyard.v1.Compacted
-	(*CreditsCharged)(nil),        // 7: codeyard.v1.CreditsCharged
-	(*UserMessageDelivered)(nil),  // 8: codeyard.v1.UserMessageDelivered
-	(*RunFinished)(nil),           // 9: codeyard.v1.RunFinished
-	(*RunStopped)(nil),            // 10: codeyard.v1.RunStopped
-	(*RunFailed)(nil),             // 11: codeyard.v1.RunFailed
-	(*RunCancelled)(nil),          // 12: codeyard.v1.RunCancelled
-	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 14: google.protobuf.Struct
-	(*Usage)(nil),                 // 15: codeyard.v1.Usage
-	(UsageKind)(0),                // 16: codeyard.v1.UsageKind
-	(OutcomeReason)(0),            // 17: codeyard.v1.OutcomeReason
+	(*AgentReport)(nil),           // 1: codeyard.v1.AgentReport
+	(*TurnStarted)(nil),           // 2: codeyard.v1.TurnStarted
+	(*TextDelta)(nil),             // 3: codeyard.v1.TextDelta
+	(*ToolCalled)(nil),            // 4: codeyard.v1.ToolCalled
+	(*ToolFinished)(nil),          // 5: codeyard.v1.ToolFinished
+	(*TurnCompleted)(nil),         // 6: codeyard.v1.TurnCompleted
+	(*Compacted)(nil),             // 7: codeyard.v1.Compacted
+	(*CreditsCharged)(nil),        // 8: codeyard.v1.CreditsCharged
+	(*UserMessageDelivered)(nil),  // 9: codeyard.v1.UserMessageDelivered
+	(*RunFinished)(nil),           // 10: codeyard.v1.RunFinished
+	(*RunStopped)(nil),            // 11: codeyard.v1.RunStopped
+	(*RunFailed)(nil),             // 12: codeyard.v1.RunFailed
+	(*RunCancelled)(nil),          // 13: codeyard.v1.RunCancelled
+	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 15: google.protobuf.Struct
+	(*Usage)(nil),                 // 16: codeyard.v1.Usage
+	(UsageKind)(0),                // 17: codeyard.v1.UsageKind
+	(OutcomeReason)(0),            // 18: codeyard.v1.OutcomeReason
 }
 var file_codeyard_v1_events_proto_depIdxs = []int32{
-	13, // 0: codeyard.v1.Event.at:type_name -> google.protobuf.Timestamp
-	1,  // 1: codeyard.v1.Event.turn_started:type_name -> codeyard.v1.TurnStarted
-	2,  // 2: codeyard.v1.Event.text_delta:type_name -> codeyard.v1.TextDelta
-	3,  // 3: codeyard.v1.Event.tool_called:type_name -> codeyard.v1.ToolCalled
-	4,  // 4: codeyard.v1.Event.tool_finished:type_name -> codeyard.v1.ToolFinished
-	5,  // 5: codeyard.v1.Event.turn_completed:type_name -> codeyard.v1.TurnCompleted
-	6,  // 6: codeyard.v1.Event.compacted:type_name -> codeyard.v1.Compacted
-	7,  // 7: codeyard.v1.Event.credits_charged:type_name -> codeyard.v1.CreditsCharged
-	8,  // 8: codeyard.v1.Event.user_message_delivered:type_name -> codeyard.v1.UserMessageDelivered
-	9,  // 9: codeyard.v1.Event.run_finished:type_name -> codeyard.v1.RunFinished
-	10, // 10: codeyard.v1.Event.run_stopped:type_name -> codeyard.v1.RunStopped
-	11, // 11: codeyard.v1.Event.run_failed:type_name -> codeyard.v1.RunFailed
-	12, // 12: codeyard.v1.Event.run_cancelled:type_name -> codeyard.v1.RunCancelled
-	14, // 13: codeyard.v1.Event.raw_payload:type_name -> google.protobuf.Struct
-	14, // 14: codeyard.v1.ToolCalled.arguments:type_name -> google.protobuf.Struct
-	15, // 15: codeyard.v1.Compacted.cost:type_name -> codeyard.v1.Usage
-	16, // 16: codeyard.v1.CreditsCharged.kind:type_name -> codeyard.v1.UsageKind
-	17, // 17: codeyard.v1.RunStopped.reason:type_name -> codeyard.v1.OutcomeReason
-	18, // [18:18] is the sub-list for method output_type
-	18, // [18:18] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	14, // 0: codeyard.v1.Event.at:type_name -> google.protobuf.Timestamp
+	2,  // 1: codeyard.v1.Event.turn_started:type_name -> codeyard.v1.TurnStarted
+	3,  // 2: codeyard.v1.Event.text_delta:type_name -> codeyard.v1.TextDelta
+	4,  // 3: codeyard.v1.Event.tool_called:type_name -> codeyard.v1.ToolCalled
+	5,  // 4: codeyard.v1.Event.tool_finished:type_name -> codeyard.v1.ToolFinished
+	6,  // 5: codeyard.v1.Event.turn_completed:type_name -> codeyard.v1.TurnCompleted
+	7,  // 6: codeyard.v1.Event.compacted:type_name -> codeyard.v1.Compacted
+	8,  // 7: codeyard.v1.Event.credits_charged:type_name -> codeyard.v1.CreditsCharged
+	9,  // 8: codeyard.v1.Event.user_message_delivered:type_name -> codeyard.v1.UserMessageDelivered
+	10, // 9: codeyard.v1.Event.run_finished:type_name -> codeyard.v1.RunFinished
+	11, // 10: codeyard.v1.Event.run_stopped:type_name -> codeyard.v1.RunStopped
+	12, // 11: codeyard.v1.Event.run_failed:type_name -> codeyard.v1.RunFailed
+	13, // 12: codeyard.v1.Event.run_cancelled:type_name -> codeyard.v1.RunCancelled
+	15, // 13: codeyard.v1.Event.raw_payload:type_name -> google.protobuf.Struct
+	1,  // 14: codeyard.v1.Event.agent_report:type_name -> codeyard.v1.AgentReport
+	15, // 15: codeyard.v1.ToolCalled.arguments:type_name -> google.protobuf.Struct
+	16, // 16: codeyard.v1.Compacted.cost:type_name -> codeyard.v1.Usage
+	17, // 17: codeyard.v1.CreditsCharged.kind:type_name -> codeyard.v1.UsageKind
+	18, // 18: codeyard.v1.RunStopped.reason:type_name -> codeyard.v1.OutcomeReason
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_codeyard_v1_events_proto_init() }
@@ -1235,6 +1353,7 @@ func file_codeyard_v1_events_proto_init() {
 		(*Event_RunFailed)(nil),
 		(*Event_RunCancelled)(nil),
 		(*Event_RawPayload)(nil),
+		(*Event_AgentReport)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1242,7 +1361,7 @@ func file_codeyard_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_codeyard_v1_events_proto_rawDesc), len(file_codeyard_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

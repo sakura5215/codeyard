@@ -36,23 +36,23 @@ type sessionLog struct {
 // 内容不同，说明有别的执行器在写这个会话，返回 ErrSessionLogTaken，调用方应停止运行。
 func (l sessionLog) Append(ctx context.Context, e session.Entry) error {
 	_, err := l.s.db.ExecContext(ctx,
-		`INSERT INTO session_records (session_id, seq, at, kind, payload) VALUES (?, ?, ?, ?, ?)`,
-		l.id, e.Seq, e.At, string(e.Kind), []byte(e.Payload))
+		`INSERT INTO session_records (session_id, seq, at, kind, agent, payload) VALUES (?, ?, ?, ?, ?, ?)`,
+		l.id, e.Seq, e.At, string(e.Kind), e.Agent, []byte(e.Payload))
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(translate(err), ErrDuplicate) {
 		return fmt.Errorf("store: 写入会话日志: %w", err)
 	}
-	var kind string
+	var kind, agent string
 	var payload []byte
 	err = l.s.db.QueryRowContext(ctx,
-		`SELECT kind, payload FROM session_records WHERE session_id = ? AND seq = ?`, l.id, e.Seq).
-		Scan(&kind, &payload)
+		`SELECT kind, agent, payload FROM session_records WHERE session_id = ? AND seq = ?`, l.id, e.Seq).
+		Scan(&kind, &agent, &payload)
 	if err != nil {
 		return fmt.Errorf("store: 读取已存在的会话日志记录: %w", err)
 	}
-	if kind == string(e.Kind) && bytes.Equal(payload, e.Payload) {
+	if kind == string(e.Kind) && agent == e.Agent && bytes.Equal(payload, e.Payload) {
 		return nil
 	}
 	return fmt.Errorf("%w: 会话 %s 第 %d 条", ErrSessionLogTaken, l.id, e.Seq)
@@ -61,7 +61,7 @@ func (l sessionLog) Append(ctx context.Context, e session.Entry) error {
 // Entries 返回这个会话的全部记录，按序号排列。还没有记录时返回空列表。
 func (l sessionLog) Entries(ctx context.Context) ([]session.Entry, error) {
 	rows, err := l.s.db.QueryContext(ctx,
-		`SELECT seq, at, kind, payload FROM session_records WHERE session_id = ? ORDER BY seq`, l.id)
+		`SELECT seq, at, kind, agent, payload FROM session_records WHERE session_id = ? ORDER BY seq`, l.id)
 	if err != nil {
 		return nil, fmt.Errorf("store: 读取会话日志: %w", err)
 	}
@@ -69,11 +69,11 @@ func (l sessionLog) Entries(ctx context.Context) ([]session.Entry, error) {
 	var out []session.Entry
 	for rows.Next() {
 		var e session.Entry
-		var kind string
-		if err := rows.Scan(&e.Seq, &e.At, &kind, &e.Payload); err != nil {
+		var kind, agent string
+		if err := rows.Scan(&e.Seq, &e.At, &kind, &agent, &e.Payload); err != nil {
 			return nil, fmt.Errorf("store: 读取会话日志: %w", err)
 		}
-		e.Kind = session.Kind(kind)
+		e.Kind, e.Agent = session.Kind(kind), agent
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {

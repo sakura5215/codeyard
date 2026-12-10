@@ -74,7 +74,7 @@ func (s *Store) followUp(prev Task, prevBatch Batch, in TaskInput) (Batch, Task,
 	}
 	b = Batch{
 		ID: b.ID, TenantID: prev.TenantID, Instruction: instruction, Model: prev.Model,
-		SandboxImage: prevBatch.SandboxImage, MaxRuntimeSeconds: prev.MaxRuntimeSeconds, CreatedAt: s.now(),
+		SandboxImage: prevBatch.SandboxImage, MaxRuntimeSeconds: prev.MaxRuntimeSeconds, AllowSubagents: prevBatch.AllowSubagents, CreatedAt: s.now(),
 	}
 	var id ID
 	if id, err = NewID(); err != nil {

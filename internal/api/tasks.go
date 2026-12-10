@@ -19,6 +19,8 @@ type submitRequest struct {
 		Model             string `json:"model"`
 		SandboxImage      string `json:"sandbox_image"`
 		MaxRuntimeSeconds int    `json:"max_runtime_seconds"`
+		// AllowSubagents 为 nil 时表示允许。
+		AllowSubagents *bool `json:"allow_subagents"`
 	} `json:"batch"`
 	Tasks []struct {
 		IdempotencyKey string `json:"idempotency_key"`
@@ -34,7 +36,7 @@ func (s *Server) submitTasks(c *gin.Context) {
 		respondError(c, ErrBadRequest("请求体不是合法的 JSON"))
 		return
 	}
-	in := SubmitInput{BatchInstruction: req.Batch.Instruction, Model: req.Batch.Model, SandboxImage: req.Batch.SandboxImage, MaxRuntimeSeconds: req.Batch.MaxRuntimeSeconds}
+	in := SubmitInput{BatchInstruction: req.Batch.Instruction, Model: req.Batch.Model, SandboxImage: req.Batch.SandboxImage, MaxRuntimeSeconds: req.Batch.MaxRuntimeSeconds, AllowSubagents: req.Batch.AllowSubagents}
 	for _, t := range req.Tasks {
 		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.IdempotencyKey, RepoURL: t.RepoURL, BaseBranch: t.BaseBranch, Instruction: t.Instruction})
 	}

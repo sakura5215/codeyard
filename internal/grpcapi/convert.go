@@ -113,7 +113,7 @@ func tasksToProto(ts []api.TaskView) []*pb.Task {
 func batchToProto(b api.BatchView) *pb.Batch {
 	return &pb.Batch{
 		Id: string(b.ID), Instruction: b.Instruction, Model: b.Model, SandboxImage: b.SandboxImage,
-		MaxRuntimeSeconds: int32(b.MaxRuntimeSeconds), CreatedAt: timestamp(b.CreatedAt),
+		MaxRuntimeSeconds: int32(b.MaxRuntimeSeconds), AllowSubagents: b.AllowSubagents, CreatedAt: timestamp(b.CreatedAt),
 		Counts: &pb.StatusCounts{
 			Queued: int32(b.Counts.Queued), Running: int32(b.Counts.Running), Succeeded: int32(b.Counts.Succeeded),
 			Failed: int32(b.Counts.Failed), Cancelled: int32(b.Counts.Cancelled),
@@ -130,7 +130,7 @@ func messageToProto(m api.MessageView) *pb.SessionMessage {
 func usageEntryToProto(e api.UsageEntryView) *pb.UsageEntry {
 	return &pb.UsageEntry{
 		Id: e.ID, EventId: e.EventID, TaskId: string(e.TaskID), TenantId: string(e.TenantID), Turn: int32(e.Turn), Kind: usageKinds[e.Kind],
-		Model: e.Model, Usage: usageToProto(e.Usage), Credits: e.Credits, OccurredAt: timestamp(e.OccurredAt), CreatedAt: timestamp(e.CreatedAt),
+		Agent: e.Agent, Model: e.Model, Usage: usageToProto(e.Usage), Credits: e.Credits, OccurredAt: timestamp(e.OccurredAt), CreatedAt: timestamp(e.CreatedAt),
 	}
 }
 
@@ -139,7 +139,7 @@ func usageEntryToProto(e api.UsageEntryView) *pb.UsageEntry {
 func transcriptToProto(m session.Message) *pb.TranscriptMessage {
 	out := &pb.TranscriptMessage{
 		Seq: m.Seq, At: timestamp(m.At), Role: transcriptRoles[m.Role], Content: m.Content, ToolCallId: m.ToolCallID, Name: m.Name,
-		Interrupted: m.Interrupted, Truncated: m.Truncated, Skipped: m.Skipped,
+		Interrupted: m.Interrupted, Truncated: m.Truncated, Skipped: m.Skipped, Agent: m.Agent,
 	}
 	for _, call := range m.ToolCalls {
 		c := &pb.ToolCall{Id: call.ID, Name: call.Name}
@@ -154,11 +154,13 @@ func transcriptToProto(m session.Message) *pb.TranscriptMessage {
 }
 
 var transcriptRoles = map[string]pb.TranscriptRole{
-	"user":      pb.TranscriptRole_TRANSCRIPT_ROLE_USER,
-	"assistant": pb.TranscriptRole_TRANSCRIPT_ROLE_ASSISTANT,
-	"tool":      pb.TranscriptRole_TRANSCRIPT_ROLE_TOOL,
-	"notice":    pb.TranscriptRole_TRANSCRIPT_ROLE_NOTICE,
-	"summary":   pb.TranscriptRole_TRANSCRIPT_ROLE_SUMMARY,
+	"user":         pb.TranscriptRole_TRANSCRIPT_ROLE_USER,
+	"assistant":    pb.TranscriptRole_TRANSCRIPT_ROLE_ASSISTANT,
+	"tool":         pb.TranscriptRole_TRANSCRIPT_ROLE_TOOL,
+	"notice":       pb.TranscriptRole_TRANSCRIPT_ROLE_NOTICE,
+	"summary":      pb.TranscriptRole_TRANSCRIPT_ROLE_SUMMARY,
+	"agent_task":   pb.TranscriptRole_TRANSCRIPT_ROLE_AGENT_TASK,
+	"agent_report": pb.TranscriptRole_TRANSCRIPT_ROLE_AGENT_REPORT,
 }
 
 // eventToProto 把数据库里的一条进度事件转换成协议缓冲消息。
@@ -168,6 +170,7 @@ var transcriptRoles = map[string]pb.TranscriptRole{
 func eventToProto(ev store.TaskEvent) *pb.Event {
 	out := &pb.Event{TaskId: string(ev.TaskID), Seq: int64(ev.Seq), Type: ev.Type, At: timestamp(ev.At)}
 	payload := ev.Payload
+	out.Agent, out.AgentName = events.Event{Payload: payload}.AgentOf()
 	decode := func(v any) error {
 		if len(payload) == 0 {
 			return nil
@@ -248,6 +251,11 @@ func eventToProto(ev store.TaskEvent) *pb.Event {
 		var p events.RunCancelledPayload
 		if err := decode(&p); err == nil {
 			out.Payload = &pb.Event_RunCancelled{RunCancelled: &pb.RunCancelled{Turns: int32(p.Turns), CanContinue: p.CanContinue}}
+		}
+	case events.TypeAgentReport:
+		var p events.AgentReportPayload
+		if err := decode(&p); err == nil {
+			out.Payload = &pb.Event_AgentReport{AgentReport: &pb.AgentReport{Turn: int32(p.Turn), Agent: p.Agent, AgentName: p.AgentName, Status: p.Status}}
 		}
 	}
 	if out.Payload == nil {

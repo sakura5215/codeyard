@@ -92,13 +92,15 @@ func statusCounts(counts map[store.TaskStatus]int) StatusCountsView {
 
 // BatchView 是批次的对外表示。
 type BatchView struct {
-	ID                store.ID         `json:"id"`
-	Instruction       string           `json:"instruction"`
-	Model             string           `json:"model"`
-	SandboxImage      string           `json:"sandbox_image"`
-	MaxRuntimeSeconds int              `json:"max_runtime_seconds"`
-	CreatedAt         time.Time        `json:"created_at"`
-	Counts            StatusCountsView `json:"counts"`
+	ID                store.ID `json:"id"`
+	Instruction       string   `json:"instruction"`
+	Model             string   `json:"model"`
+	SandboxImage      string   `json:"sandbox_image"`
+	MaxRuntimeSeconds int      `json:"max_runtime_seconds"`
+	// AllowSubagents 为 false 时这个批次里的任务只由一个智能体完成，模型不能派出子智能体。
+	AllowSubagents bool             `json:"allow_subagents"`
+	CreatedAt      time.Time        `json:"created_at"`
+	Counts         StatusCountsView `json:"counts"`
 }
 
 // AccountView 是租户的额度账户。可用额度 = 额度上限 - 已用。
@@ -169,17 +171,19 @@ type UsageView struct {
 
 // UsageEntryView 是一次模型请求的用量。
 type UsageEntryView struct {
-	ID         int64           `json:"id"`
-	EventID    string          `json:"event_id"`
-	TaskID     store.ID        `json:"task_id"`
-	TenantID   store.ID        `json:"tenant_id"`
-	Turn       int             `json:"turn"`
-	Kind       store.UsageKind `json:"kind"`
-	Model      string          `json:"model"`
-	Usage      store.Usage     `json:"usage"`
-	Credits    int64           `json:"credits"`
-	OccurredAt time.Time       `json:"occurred_at"`
-	CreatedAt  time.Time       `json:"created_at"`
+	ID       int64           `json:"id"`
+	EventID  string          `json:"event_id"`
+	TaskID   store.ID        `json:"task_id"`
+	TenantID store.ID        `json:"tenant_id"`
+	Turn     int             `json:"turn"`
+	Kind     store.UsageKind `json:"kind"`
+	// Agent 是发出这次请求的子智能体的标识；主智能体的请求为空。
+	Agent      string      `json:"agent,omitempty"`
+	Model      string      `json:"model"`
+	Usage      store.Usage `json:"usage"`
+	Credits    int64       `json:"credits"`
+	OccurredAt time.Time   `json:"occurred_at"`
+	CreatedAt  time.Time   `json:"created_at"`
 }
 
 // MessageView 是用户在会话里发来的一条消息。

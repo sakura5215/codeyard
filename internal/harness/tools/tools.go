@@ -57,6 +57,9 @@ type RegisterOptions struct {
 	Risk policy.Risk
 	// Toolsets 列出这个工具属于哪些工具集，为空表示属于全部工具集。
 	Toolsets []string
+	// MainOnly 为 true 表示只有主智能体可以用这个工具，子智能体看不到也不能调用。
+	// 派出子智能体的工具属于这一类：子智能体不能再往下派，否则派出的层数无法控制。
+	MainOnly bool
 }
 
 // ToolsetAll 是包含全部工具的工具集名。
@@ -105,20 +108,49 @@ func (r *Registry) Register(tool Tool, opts RegisterOptions) error {
 	return nil
 }
 
-// InToolset 判断一个工具是否在指定工具集里。
-func (r *Registry) InToolset(name, toolset string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.inToolsetLocked(name, toolset)
+// Access 说明一次运行可以用哪些工具。
+//
+// 每个任务里有一个主智能体，主智能体还可以派出子智能体（见 loop 包）。工具对这两者的可见范围不同：
+// 只给主智能体用的工具（派出子智能体的那几个）对子智能体不可见；任务不允许派出子智能体时，
+// 对主智能体也不可见。
+type Access struct {
+	// SubAgent 为 true 表示这是一次子智能体的运行。
+	SubAgent bool
+	// Agents 为 true 表示这次运行允许派出子智能体；只在主智能体的运行里有意义。
+	Agents bool
 }
 
-// Definitions 返回某个工具集里全部工具的定义，顺序与登记顺序一致。
+// Root 是允许派出子智能体的主智能体运行的工具范围；Solo 是不允许派出时的范围；Child 是子智能体的范围。
+var (
+	Root  = Access{Agents: true}
+	Solo  = Access{}
+	Child = Access{SubAgent: true}
+)
+
+// InToolset 判断一个工具是否在指定工具集里、不派出子智能体的主智能体可以用它。
+func (r *Registry) InToolset(name, toolset string) bool {
+	return r.InToolsetFor(name, toolset, Solo)
+}
+
+// InToolsetFor 判断一个工具在一次运行里是否可用（范围见 Access）。
+func (r *Registry) InToolsetFor(name, toolset string, acc Access) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.inToolsetLocked(name, toolset, acc)
+}
+
+// Definitions 返回不派出子智能体的主智能体在某个工具集里可用的全部工具的定义，顺序与登记顺序一致。
 func (r *Registry) Definitions(toolset string) ([]llm.ToolDef, error) {
+	return r.DefinitionsFor(toolset, Solo)
+}
+
+// DefinitionsFor 返回一次运行可用的全部工具的定义，顺序与登记顺序一致（范围见 Access）。
+func (r *Registry) DefinitionsFor(toolset string, acc Access) ([]llm.ToolDef, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	defs := make([]llm.ToolDef, 0, len(r.order))
 	for _, name := range r.order {
-		if !r.inToolsetLocked(name, toolset) {
+		if !r.inToolsetLocked(name, toolset, acc) {
 			continue
 		}
 		spec := r.tools[name].tool.Spec()
@@ -127,9 +159,12 @@ func (r *Registry) Definitions(toolset string) ([]llm.ToolDef, error) {
 	return defs, nil
 }
 
-func (r *Registry) inToolsetLocked(name, toolset string) bool {
+func (r *Registry) inToolsetLocked(name, toolset string, acc Access) bool {
 	reg, ok := r.tools[name]
 	if !ok {
+		return false
+	}
+	if reg.opts.MainOnly && (acc.SubAgent || !acc.Agents) {
 		return false
 	}
 	if toolset == "" || toolset == ToolsetAll || len(reg.opts.Toolsets) == 0 {
@@ -155,7 +190,7 @@ func (r *Registry) Names(toolset string) []string {
 	defer r.mu.RUnlock()
 	var names []string
 	for name := range r.tools {
-		if r.inToolsetLocked(name, toolset) {
+		if r.inToolsetLocked(name, toolset, Solo) {
 			names = append(names, name)
 		}
 	}

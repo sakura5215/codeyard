@@ -35,7 +35,23 @@ message Event {
     RunCancelled run_cancelled = 16;
     // 调用方不认识的事件种类，原始内容放在这里。
     google.protobuf.Struct raw_payload = 17;
+    AgentReport agent_report = 20;
   }
+  // 这条事件由哪个子智能体产生（标识和名字）。主智能体产生的事件两者都为空。
+  // 一个任务里可以有一个主智能体和几个子智能体同时运行，它们的事件按产生的先后混在一起，靠这两个字段区分。
+  string agent = 18;
+  string agent_name = 19;
+}
+
+// 一个子智能体把结果交给了主智能体。
+message AgentReport {
+  int32 turn = 1;
+  // 子智能体的标识和名字。
+  string agent = 2;
+  string agent_name = 3;
+  // 这一次的结束方式：completed、failed、max_turns、timeout、quota_exhausted、cancelled，
+  // 另外还有 interrupted（结果未知：执行器在它运行期间中断）。
+  string status = 4;
 }
 
 // 一轮开始。

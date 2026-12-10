@@ -38,6 +38,14 @@ type Report struct {
 	ToolTokens map[string]int
 	// Elapsed 是从第一条记录到最后一条记录经过的时间。
 	Elapsed time.Duration
+	// Agents 是每个子智能体各自的轮数和用量，按子智能体的名字汇总。Total 包含它们。
+	Agents map[string]AgentUsage
+}
+
+// AgentUsage 是一个子智能体的轮数和用量。
+type AgentUsage struct {
+	Turns int
+	Usage llm.Usage
 }
 
 // Analyze 统计一个任务的用量与效率。
@@ -45,8 +53,19 @@ func Analyze(entries []Entry) (Report, error) {
 	var rep Report
 	rep.ToolCalls = map[string]int{}
 	rep.ToolTokens = map[string]int{}
-	var saved int // 到当前这一轮为止，压缩让上下文缩小了多少 token
+	rep.Agents = map[string]AgentUsage{}
+	names := map[string]string{}
+	// saved 是到当前这一轮为止，压缩让主智能体的上下文缩小了多少 token。子智能体的对话是独立的，不算在内。
+	var saved int
 	for _, e := range entries {
+		if e.Kind == KindAgentStart {
+			var p AgentStartPayload
+			if err := decode(e, &p); err != nil {
+				return rep, err
+			}
+			names[p.ID] = p.Name
+		}
+		agent := names[e.Agent]
 		if d := e.At.Sub(entries[0].At); d > rep.Elapsed {
 			rep.Elapsed = d
 		}
@@ -74,6 +93,14 @@ func Analyze(entries []Entry) (Report, error) {
 			}
 			u := *p.Usage
 			rep.Total.Add(u)
+			if e.Agent != "" {
+				// 子智能体的对话是独立的：它的上下文大小不进主智能体的每轮上下文，只汇总用量。
+				a := rep.Agents[agent]
+				a.Turns++
+				a.Usage.Add(u)
+				rep.Agents[agent] = a
+				continue
+			}
 			rep.Context = append(rep.Context, u.PromptTokens)
 			if u.PromptTokens > rep.ContextPeak {
 				rep.ContextPeak = u.PromptTokens
@@ -94,6 +121,12 @@ func Analyze(entries []Entry) (Report, error) {
 			rep.Compactions++
 			rep.CompactionUsage.Add(p.Cost)
 			rep.Total.Add(p.Cost)
+			if e.Agent != "" {
+				a := rep.Agents[agent]
+				a.Usage.Add(p.Cost)
+				rep.Agents[agent] = a
+				continue
+			}
 			if p.BeforeTokens > p.AfterTokens {
 				saved += p.BeforeTokens - p.AfterTokens
 			}
@@ -120,6 +153,12 @@ func (r Report) String() string {
 	s += fmt.Sprintf("\n每轮上下文大小 %v，峰值 %d", r.Context, r.ContextPeak)
 	if r.TruncatedReplies > 0 {
 		s += fmt.Sprintf("\n回复被截断 %d 次", r.TruncatedReplies)
+	}
+	if len(r.Agents) > 0 {
+		s += "\n子智能体（各自单独计）："
+		for name, a := range r.Agents {
+			s += fmt.Sprintf("\n  %s：回复 %d 次，输入 %d，输出 %d", name, a.Turns, a.Usage.PromptTokens, a.Usage.CompletionTokens)
+		}
 	}
 	if len(r.ToolCalls) > 0 {
 		s += "\n工具调用次数与送入上下文的 token（估算）："

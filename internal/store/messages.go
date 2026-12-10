@@ -310,9 +310,9 @@ func (s *Store) promoteOne(ctx context.Context, sessionID ID) (*Task, error) {
 		return nil, translate(err)
 	}
 	var prevBatch Batch
-	if err := tx.QueryRowContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, created_at
+	if err := tx.QueryRowContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, allow_subagents, created_at
 		FROM batches WHERE id = ?`, prev.BatchID).
-		Scan(&prevBatch.ID, &prevBatch.TenantID, &prevBatch.Instruction, &prevBatch.Model, &prevBatch.SandboxImage, &prevBatch.MaxRuntimeSeconds, &prevBatch.CreatedAt); err != nil {
+		Scan(&prevBatch.ID, &prevBatch.TenantID, &prevBatch.Instruction, &prevBatch.Model, &prevBatch.SandboxImage, &prevBatch.MaxRuntimeSeconds, &prevBatch.AllowSubagents, &prevBatch.CreatedAt); err != nil {
 		return nil, translate(err)
 	}
 	b, task, err := s.followUp(prev, prevBatch, TaskInput{Instruction: msg.Content, IdempotencyKey: msg.IdempotencyKey})

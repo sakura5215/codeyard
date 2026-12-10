@@ -66,6 +66,10 @@ type Config struct {
 	MaxTurns        int
 	MaxOutputTokens int
 	Toolset         string
+	// 子智能体的上限，零值表示使用主循环的默认值（同时 4 个、每个每次最多 30 轮、15 分钟）。
+	MaxConcurrentAgents int
+	MaxAgentTurns       int
+	AgentRuntime        time.Duration
 	// PriceTTL 是模型单价的缓存时间。
 	PriceTTL time.Duration
 }
@@ -363,9 +367,13 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 	if err := tools.RegisterBuiltin(reg); err != nil {
 		return fail("登记工具失败: %v", err)
 	}
+	if err := loop.RegisterAgentTools(reg); err != nil {
+		return fail("登记工具失败: %v", err)
+	}
 	h := loop.New(loop.Config{
 		Model: task.Model, MaxRuntime: time.Duration(task.MaxRuntimeSeconds) * time.Second,
 		ContextWindow: w.cfg.ContextWindow, MaxTurns: w.cfg.MaxTurns, MaxOutputTokens: w.cfg.MaxOutputTokens, Toolset: w.cfg.Toolset,
+		MaxConcurrentAgents: w.cfg.MaxConcurrentAgents, MaxAgentTurns: w.cfg.MaxAgentTurns, AgentRuntime: w.cfg.AgentRuntime,
 	}, w.provider(task.Model), reg, sink, loop.Options{
 		Control: loop.ControlFunc(func(cctx context.Context) (bool, error) {
 			fresh, err := w.st.GetTask(cctx, task.ID)
@@ -379,8 +387,14 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 			return w.checkBudget(cctx, task, est)
 		}),
 		OnUsage: func(_ context.Context, turn int, usage llm.Usage) {
-			sink.charge(queue.UsageModel, turn, toStoreUsage(usage))
+			sink.charge(queue.UsageModel, turn, "", toStoreUsage(usage))
 		},
+		// 子智能体的请求同样扣减租户的额度、入账，账目里标明是哪个子智能体用的。
+		OnAgentUsage: func(_ context.Context, id string, turn int, usage llm.Usage) {
+			sink.charge(queue.UsageModel, turn, id, toStoreUsage(usage))
+		},
+		// 这个批次不允许派出子智能体时，模型看不到派出子智能体的工具。
+		SubAgents: batch.AllowSubagents,
 		// 用户在任务进行期间发来的消息排在会话的消息队列里，每一轮请求模型之前取出来交给模型。
 		Inbox: loop.InboxFunc{
 			PendingFn: func(cctx context.Context) ([]loop.UserMessage, error) {

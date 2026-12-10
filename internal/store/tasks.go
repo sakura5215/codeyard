@@ -155,8 +155,8 @@ func (s *Store) insertBatchTasks(ctx context.Context, b Batch, tasks []Task) err
 // insertBatchTasksTx 在给定的事务里写入批次和它的全部任务。
 func (s *Store) insertBatchTasksTx(ctx context.Context, tx *sql.Tx, b Batch, tasks []Task) error {
 	now := b.CreatedAt
-	if _, err := tx.ExecContext(ctx, `INSERT INTO batches (id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, b.ID, b.TenantID, b.Instruction, b.Model, b.SandboxImage, b.MaxRuntimeSeconds, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO batches (id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, allow_subagents, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, b.TenantID, b.Instruction, b.Model, b.SandboxImage, b.MaxRuntimeSeconds, b.AllowSubagents, now); err != nil {
 		return translate(err)
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO tasks (id, tenant_id, batch_id, session_id, idempotency_key, repo_url, base_branch, instruction,

@@ -44,6 +44,29 @@ export WORKER_ID=demo-worker
 export LOG_LEVEL=warn
 
 mkdir -p data/logs bin
+echo "== 13. sub-agents: the model hands two pieces of work to two sub-agents, which run at the same time in the same workspace =="
+agent_task=$(submit_model "$run_id-agents" "$key" fake-coder-agents)
+wait_done "$agent_task" "$key"
+curl -sf ""$BASE_URL"/v1/tasks/$agent_task" -H "Authorization: Bearer $key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
+echo
+curl -sf ""$BASE_URL"/v1/sessions/$agent_task" -H "Authorization: Bearer $key" > data/logs/agents-session.json
+echo "conversation record: $(grep -o '"role":"[a-z_]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+echo "records that belong to a sub-agent (its name): $(grep -o '"agent":"[^"]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+echo "files written by the sub-agents:"
+read_workspace_file "$agent_task" a.txt
+read_workspace_file "$agent_task" b.txt
+echo "model requests in the usage ledger, by who made them:"
+curl -sf ""$BASE_URL"/v1/tasks/$agent_task/usage" -H "Authorization: Bearer $key" > data/logs/agents-usage.json
+echo "$(grep -o '"agent":"[^"]*"' data/logs/agents-usage.json | cut -d'"' -f4 | sort | uniq -c | tr '\n' ' ') ($(grep -o '"event_id"' data/logs/agents-usage.json | wc -l) rows in total; rows without an agent are the main agent's)"
+echo "A batch can turn sub-agents off: the model is then not even shown the tools for spawning them."
+solo=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+  -d "{\"idempotency_key\":\"$run_id-solo\",\"batch\":{\"allow_subagents\":false},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+solo_task=$(echo "$solo" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+wait_done "$solo_task" "$key"
+solo_batch=$(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"batch_id":"[^"]*"' | cut -d'"' -f4)
+echo "batch of a task submitted that way: $(curl -sf ""$BASE_URL"/v1/batches/$solo_batch" -H "Authorization: Bearer $key" | grep -o '"allow_subagents":[a-z]*')"
+
 if [ -z "$E2E_MANAGED" ]; then
   go build -o bin/ ./cmd/gateway ./cmd/worker ./cmd/billing ./cmd/fakellm ./cmd/flowdump
 fi

@@ -58,6 +58,8 @@ message BatchOptions {
   string sandbox_image = 3;
   // 最长运行时间。为 0 时使用平台的默认值。
   int32 max_runtime_seconds = 4;
+  // 是否允许模型派出子智能体分担工作（见 spawn_agent 工具）。省略时为允许。
+  optional bool allow_subagents = 5;
 }
 
 message SubmitTaskInput {

@@ -67,3 +67,19 @@ func TestSinkFunc(t *testing.T) {
 		t.Errorf("SinkFunc 未转调函数: %+v", seen)
 	}
 }
+
+func TestNewKeepsRawPayload(t *testing.T) {
+	// 已经是 JSON 的内容原样放进事件，不能被当成一串字节再编码一次。
+	raw := json.RawMessage(`{"turn":1,"agent":"a1"}`)
+	ev, err := New("t", 1, TypeTurnStarted, time.Now(), any(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ev.Payload) != string(raw) {
+		t.Errorf("得到 %s，期望 %s", ev.Payload, raw)
+	}
+	var p TurnStartedPayload
+	if err := ev.Decode(&p); err != nil || p.Turn != 1 {
+		t.Errorf("解析出来的内容不对: %+v %v", p, err)
+	}
+}

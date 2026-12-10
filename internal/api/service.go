@@ -23,7 +23,9 @@ type SubmitInput struct {
 	// SandboxImage 为空时使用接入层的默认镜像。
 	SandboxImage      string
 	MaxRuntimeSeconds int
-	Tasks             []store.TaskInput
+	// AllowSubagents 为 nil 时表示允许模型派出子智能体。
+	AllowSubagents *bool
+	Tasks          []store.TaskInput
 }
 
 // SubmitTasks 受理一批任务：校验请求、确认租户还有额度、写入任务表、发任务通知。
@@ -106,7 +108,7 @@ func (s *Server) SubmitTasks(ctx context.Context, tenant store.ID, in SubmitInpu
 	// 1. 写入批次和任务，状态为排队中。此时还没有人知道这些任务。
 	b, tasks, err := s.st.CreateBatchWithTasks(ctx, store.Batch{
 		TenantID: tenant, Instruction: batchInstruction, Model: model,
-		SandboxImage: image, MaxRuntimeSeconds: maxRuntime,
+		SandboxImage: image, MaxRuntimeSeconds: maxRuntime, AllowSubagents: in.AllowSubagents == nil || *in.AllowSubagents,
 	}, inputs)
 	if err != nil {
 		if store.IsDuplicate(err) {
@@ -194,7 +196,7 @@ func (s *Server) TaskUsage(ctx context.Context, tenant, taskID store.ID) (UsageV
 	view := UsageView{Entries: make([]UsageEntryView, 0, len(entries)), Total: total, Credits: credits}
 	for _, e := range entries {
 		view.Entries = append(view.Entries, UsageEntryView{
-			ID: e.ID, EventID: e.EventID, TaskID: e.TaskID, TenantID: e.TenantID, Turn: e.Turn, Kind: e.Kind, Model: e.Model,
+			ID: e.ID, EventID: e.EventID, TaskID: e.TaskID, TenantID: e.TenantID, Turn: e.Turn, Kind: e.Kind, Agent: e.Agent, Model: e.Model,
 			Usage: e.Usage, Credits: e.Credits, OccurredAt: e.OccurredAt, CreatedAt: e.CreatedAt,
 		})
 	}
@@ -244,7 +246,7 @@ func (s *Server) GetBatch(ctx context.Context, tenant, batchID store.ID) (BatchV
 func batchToView(b store.Batch, counts map[store.TaskStatus]int) BatchView {
 	return BatchView{
 		ID: b.ID, Instruction: b.Instruction, Model: b.Model, SandboxImage: b.SandboxImage,
-		MaxRuntimeSeconds: b.MaxRuntimeSeconds, CreatedAt: b.CreatedAt, Counts: statusCounts(counts),
+		MaxRuntimeSeconds: b.MaxRuntimeSeconds, AllowSubagents: b.AllowSubagents, CreatedAt: b.CreatedAt, Counts: statusCounts(counts),
 	}
 }
 

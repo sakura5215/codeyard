@@ -29,11 +29,20 @@ type Server struct {
 	services []string
 }
 
+// allowSubagents 取出请求里的 allow_subagents：省略时为 nil，表示允许。
+func allowSubagents(b *pb.BatchOptions) *bool {
+	if b == nil || b.AllowSubagents == nil {
+		return nil
+	}
+	v := *b.AllowSubagents
+	return &v
+}
+
 // 以下都是一元调用。
 
 func (s *Server) SubmitTasks(ctx context.Context, req *pb.SubmitTasksRequest) (*pb.SubmitTasksResponse, error) {
 	in := api.SubmitInput{BatchInstruction: req.GetBatch().GetInstruction(), Model: req.GetBatch().GetModel(),
-		SandboxImage: req.GetBatch().GetSandboxImage(), MaxRuntimeSeconds: int(req.GetBatch().GetMaxRuntimeSeconds())}
+		SandboxImage: req.GetBatch().GetSandboxImage(), MaxRuntimeSeconds: int(req.GetBatch().GetMaxRuntimeSeconds()), AllowSubagents: allowSubagents(req.GetBatch())}
 	for _, t := range req.GetTasks() {
 		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.GetIdempotencyKey(), RepoURL: t.GetRepoUrl(), BaseBranch: t.GetBaseBranch(), Instruction: t.GetInstruction()})
 	}

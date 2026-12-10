@@ -697,3 +697,151 @@ func TestWorkerEmitsEndEventWhenPreparationFails(t *testing.T) {
 		t.Errorf("出错结束的事件应写明原因并说明可以继续: %+v %v", p, err)
 	}
 }
+
+// routedScripted 同时扮演主智能体和它的子智能体：按对话的第一条消息区分（子智能体的对话以主智能体
+// 交给它的任务开头）。主智能体派出一个子智能体、等它做完、给出最终回答；子智能体写一个文件再回答。
+type routedScripted struct{ scripted }
+
+func (s *routedScripted) ChatStream(ctx context.Context, req *llm.Request) (<-chan llm.StreamEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	toolResults := 0
+	for _, m := range req.Messages {
+		if m.Role == llm.RoleTool {
+			toolResults++
+		}
+	}
+	sub := len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Content, "[主智能体交给你的任务]")
+	var call *llm.ToolCall
+	text := ""
+	switch {
+	case sub && toolResults == 0:
+		call = &llm.ToolCall{ID: "c1", Name: "write_file", Args: json.RawMessage(`{"path":"sub.txt","content":"子智能体写的"}`)}
+		text = "我先写文件。"
+	case sub:
+		text = "子智能体写好了。"
+	case toolResults == 0:
+		call = &llm.ToolCall{ID: "s1", Name: "spawn_agent", Args: json.RawMessage(`{"task":"在 sub.txt 里写一行字","name":"写手"}`)}
+		text = "我派一个子智能体去写。"
+	case toolResults == 1:
+		call = &llm.ToolCall{ID: "w1", Name: "wait_agent", Args: json.RawMessage(`{}`)}
+	default:
+		text = "子智能体已经写好了文件。"
+	}
+	ch := make(chan llm.StreamEvent, 8)
+	go func() {
+		defer close(ch)
+		if call != nil {
+			ch <- llm.StreamEvent{Type: llm.StreamToolCall, Tool: call}
+		}
+		if text != "" {
+			ch <- llm.StreamEvent{Type: llm.StreamText, Text: text}
+		}
+		ch <- llm.StreamEvent{Type: llm.StreamUsage, Usage: &llm.Usage{PromptTokens: 100, CompletionTokens: 10}}
+		ch <- llm.StreamEvent{Type: llm.StreamDone}
+	}()
+	return ch, nil
+}
+
+// 主智能体派出子智能体：两边同时运行，各自的用量分别入账（标明是哪个子智能体用的），
+// 进度事件带来源、序号连续，任务的用量是两边加起来。
+func TestWorkerRunsSubAgents(t *testing.T) {
+	st, brokers := testEnv(t)
+	cleanAll(t, os.Getenv("CODEYARD_TEST_MYSQL_DSN"))
+	ctx := context.Background()
+	name := fmt.Sprintf("worker-子智能体-%d", time.Now().UnixNano())
+	if err := st.CreateTenant(ctx, store.Tenant{Name: name, QuotaLimit: 1_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	tenant, err := st.GetTenantByName(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tasks, err := st.CreateBatchWithTasks(ctx, store.Batch{TenantID: tenant.ID, Instruction: "写一个文件", Model: "routed", MaxRuntimeSeconds: 60, AllowSubagents: true},
+		[]store.TaskInput{{RepoURL: ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := tasks[0]
+	provider := &routedScripted{}
+	w := newTestWorker(t, st, brokers, provider, nil)
+	startWorker(t, w)
+	time.Sleep(3 * time.Second)
+	publishTask(t, w.prod, task.ID, task.TenantID)
+	done := waitForTask(t, st, task.ID)
+	if done.Status != store.StatusSucceeded {
+		t.Fatalf("任务应成功: %+v", done)
+	}
+	var result runResult
+	if err := json.Unmarshal([]byte(done.Result), &result); err != nil || result.Output != "子智能体已经写好了文件。" {
+		t.Fatalf("任务结果不对: %s %v", done.Result, err)
+	}
+	// 主智能体 3 次请求、子智能体 2 次：一共 500 个输入 token。
+	if done.Usage.PromptTokens != 500 || done.Usage.CompletionTokens != 50 {
+		t.Errorf("任务的用量应是主智能体和子智能体加起来: %+v", done.Usage)
+	}
+	// 账本：主智能体第 1 轮和子智能体第 1 轮各有一行，不会因为轮数相同而互相覆盖。
+	entries, err := st.ListUsage(ctx, task.ID)
+	if err != nil || len(entries) != 5 {
+		t.Fatalf("账本里应有 5 行用量: %d %v", len(entries), err)
+	}
+	agents := map[string]int{}
+	for _, e := range entries {
+		agents[e.Agent]++
+		if e.Agent != "" && e.EventID != store.UsageEventID(task.ID, store.UsageModel, e.Turn, e.Agent) {
+			t.Errorf("子智能体的用量事件标识不对: %+v", e)
+		}
+	}
+	if agents[""] != 3 || agents["a1"] != 2 {
+		t.Errorf("主智能体应有 3 行、子智能体 a1 应有 2 行: %v", agents)
+	}
+	// 用量消息也带着子智能体的标识。
+	usage := collectUsage(t, brokers, task.ID, 5, 20*time.Second)
+	agentMsgs := 0
+	for _, u := range usage {
+		if u.Agent == "a1" {
+			agentMsgs++
+		}
+	}
+	if len(usage) != 5 || agentMsgs != 2 {
+		t.Errorf("用量消息不对: 一共 %d 条，其中子智能体的 %d 条", len(usage), agentMsgs)
+	}
+	// 进度事件：序号连续；子智能体的文字片段和扣费事件带来源；有"子智能体结果"事件。
+	evs, err := st.ReplayEvents(ctx, task.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentDeltas, reports, agentCharges := 0, 0, 0
+	for i, ev := range evs {
+		if ev.Seq != i+1 {
+			t.Fatalf("事件序号应连续: 第 %d 个是 %d", i, ev.Seq)
+		}
+		id, name := events.Event{Payload: ev.Payload}.AgentOf()
+		if id != "" && (id != "a1" || name != "写手") {
+			t.Errorf("子智能体事件的来源不对: %s %s", id, name)
+		}
+		switch ev.Type {
+		case "text_delta":
+			if id != "" {
+				agentDeltas++
+			}
+		case "agent_report":
+			reports++
+		case "credits_charged":
+			var p struct {
+				Agent string `json:"agent"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p.Agent == "a1" {
+				agentCharges++
+			}
+		}
+	}
+	if agentDeltas != 2 || reports != 1 || agentCharges != 2 {
+		t.Errorf("子智能体的事件不对: 文字片段 %d（应为 2：每次回答各一条），结果事件 %d（应为 1），扣费 %d（应为 2）", agentDeltas, reports, agentCharges)
+	}
+}

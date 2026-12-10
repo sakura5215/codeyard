@@ -42,7 +42,9 @@ type ExecutorOptions struct {
 	MaxOutput int
 	// Parallelism 是只读工具并发执行的最大数量，0 表示 4。
 	Parallelism int
-	Observe     Observer
+	// Access 说明这次运行可以用哪些工具（见 Access）。
+	Access  Access
+	Observe Observer
 }
 
 // Executor 负责一轮里多个工具调用的执行顺序和审批。
@@ -122,7 +124,13 @@ func (e *Executor) runOne(ctx context.Context, call llm.ToolCall, toolset string
 	if !ok {
 		return e.finish(failed(call, fmt.Errorf("tools: 没有名为 %s 的工具", call.Name)))
 	}
-	if !e.reg.InToolset(call.Name, toolset) {
+	if !e.reg.InToolsetFor(call.Name, toolset, e.opts.Access) {
+		if _, opts, ok := e.reg.Get(call.Name); ok && opts.MainOnly {
+			if e.opts.Access.SubAgent {
+				return e.finish(deniedOutcome(call, fmt.Sprintf("工具 %s 只有主智能体可以使用，子智能体不能再派出子智能体", call.Name)))
+			}
+			return e.finish(deniedOutcome(call, fmt.Sprintf("工具 %s 在这个任务里不可用：这个任务不允许派出子智能体", call.Name)))
+		}
 		return e.finish(deniedOutcome(call, fmt.Sprintf("工具 %s 不在本次任务的可用范围内", call.Name)))
 	}
 	verdict, err := e.approve(ctx, tool, opts, call)

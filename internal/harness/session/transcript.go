@@ -18,6 +18,9 @@ const (
 	RoleTool      = "tool"
 	RoleNotice    = "notice"
 	RoleSummary   = "summary"
+	// RoleAgentTask 是主智能体派给子智能体的任务，RoleAgentReport 是子智能体交回的结果。
+	RoleAgentTask   = "agent_task"
+	RoleAgentReport = "agent_report"
 )
 
 // Message 是对话记录里的一条。
@@ -37,14 +40,27 @@ type Message struct {
 	Truncated bool `json:"truncated,omitempty"`
 	// Skipped 为 true 表示这次调用没有执行：模型的回复被截断，调用参数不完整。
 	Skipped bool `json:"skipped,omitempty"`
+	// Agent 是这条记录所属的子智能体的名字；主智能体的记录为空。
+	Agent string `json:"agent,omitempty"`
 }
 
 // Transcript 把日志记录整理成对话记录。运行结束的记录不在其中：每次运行怎么结束，
 // 由任务表里的状态和失败原因说明。
 func Transcript(entries []Entry) ([]Message, error) {
+	// 先找出每个子智能体的名字：它自己的记录要标上名字。
+	names := map[string]string{}
+	for _, e := range entries {
+		if e.Kind == KindAgentStart {
+			var p AgentStartPayload
+			if err := decode(e, &p); err != nil {
+				return nil, err
+			}
+			names[p.ID] = p.Name
+		}
+	}
 	var out []Message
 	for _, e := range entries {
-		m := Message{Seq: e.Seq, At: e.At}
+		m := Message{Seq: e.Seq, At: e.At, Agent: names[e.Agent]}
 		switch e.Kind {
 		case KindUserMessage:
 			var p UserMessagePayload
@@ -76,6 +92,27 @@ func Transcript(entries []Entry) ([]Message, error) {
 				return nil, err
 			}
 			m.Role, m.Content = RoleSummary, CompactionMessage(p)
+		case KindAgentStart:
+			var p AgentStartPayload
+			if err := decode(e, &p); err != nil {
+				return nil, err
+			}
+			m.Role, m.Content = RoleAgentTask, p.Task
+		case KindAgentInput:
+			var p AgentInputPayload
+			if err := decode(e, &p); err != nil {
+				return nil, err
+			}
+			m.Role, m.Content = RoleAgentTask, p.Text
+		case KindAgentReport:
+			var p AgentReportPayload
+			if err := decode(e, &p); err != nil {
+				return nil, err
+			}
+			if p.ViaWait {
+				continue
+			}
+			m.Role, m.Content, m.Interrupted = RoleAgentReport, AgentReportText(p), p.Interrupted
 		default:
 			continue
 		}
@@ -88,6 +125,20 @@ func Transcript(entries []Entry) ([]Message, error) {
 type Logs interface {
 	// Log 返回一个会话的日志存储。
 	Log(sessionID string) Store
+}
+
+// AgentReportText 是对话记录里给子智能体的一次结果显示的文本：结果的正文，或者没完成的原因。
+// 主智能体在"等待"里直接拿到的结果不在这里重复显示（它在工具结果里）。
+func AgentReportText(p AgentReportPayload) string {
+	switch {
+	case p.Text != "":
+		return p.Text
+	case p.Interrupted:
+		return "（结果未知：执行器在这个子智能体运行期间中断）"
+	case p.Err != "":
+		return "（没有完成：" + p.Err + "）"
+	}
+	return ""
 }
 
 // ReadTranscript 读取一个会话的日志并整理成对话记录。日志还没有任何记录时返回空列表。

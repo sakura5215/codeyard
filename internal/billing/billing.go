@@ -95,7 +95,7 @@ func (b *Billing) record(ctx context.Context, m queue.Message) error {
 	}
 	entry := store.UsageEntry{
 		EventID: msg.EventID, TaskID: msg.TaskID, TenantID: msg.TenantID, Turn: msg.Turn,
-		Kind: store.UsageKind(msg.Kind), Model: msg.Model, OccurredAt: msg.OccurredAt,
+		Kind: store.UsageKind(msg.Kind), Agent: msg.Agent, Model: msg.Model, OccurredAt: msg.OccurredAt,
 		Usage: store.Usage{
 			PromptTokens: msg.PromptTokens, CompletionTokens: msg.CompletionTokens,
 			CachedTokens: msg.CachedTokens, ReasoningTokens: msg.ReasoningTokens,

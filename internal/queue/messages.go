@@ -68,12 +68,14 @@ const (
 // EventID 由任务、请求类型和轮数拼出来，是确定的：同一个事件不管被投递多少次，
 // 计费进程写入账本时都只写一行。
 type UsageMessage struct {
-	Version          int       `json:"version"`
-	EventID          string    `json:"event_id"`
-	TaskID           store.ID  `json:"task_id"`
-	TenantID         store.ID  `json:"tenant_id"`
-	Turn             int       `json:"turn"`
-	Kind             UsageKind `json:"kind"`
+	Version  int       `json:"version"`
+	EventID  string    `json:"event_id"`
+	TaskID   store.ID  `json:"task_id"`
+	TenantID store.ID  `json:"tenant_id"`
+	Turn     int       `json:"turn"`
+	Kind     UsageKind `json:"kind"`
+	// Agent 是发出这次请求的子智能体的标识；主智能体的请求为空。
+	Agent            string    `json:"agent,omitempty"`
 	Model            string    `json:"model"`
 	PromptTokens     int64     `json:"prompt_tokens"`
 	CompletionTokens int64     `json:"completion_tokens"`
@@ -84,9 +86,14 @@ type UsageMessage struct {
 
 // NewUsageMessage 由一次用量拼出用量消息，事件标识在这里生成。
 func NewUsageMessage(taskID, tenantID store.ID, kind UsageKind, turn int, model string, u store.Usage, at time.Time) UsageMessage {
+	return NewAgentUsageMessage(taskID, tenantID, kind, turn, "", model, u, at)
+}
+
+// NewAgentUsageMessage 和 NewUsageMessage 相同，只是这次请求由子智能体发出，agent 是它的标识。
+func NewAgentUsageMessage(taskID, tenantID store.ID, kind UsageKind, turn int, agent, model string, u store.Usage, at time.Time) UsageMessage {
 	return UsageMessage{
-		Version: 1, EventID: store.UsageEventID(taskID, store.UsageKind(kind), turn),
-		TaskID: taskID, TenantID: tenantID, Turn: turn, Kind: kind, Model: model,
+		Version: 1, EventID: store.UsageEventID(taskID, store.UsageKind(kind), turn, agent),
+		TaskID: taskID, TenantID: tenantID, Turn: turn, Kind: kind, Agent: agent, Model: model,
 		PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens,
 		OccurredAt: at,
 	}

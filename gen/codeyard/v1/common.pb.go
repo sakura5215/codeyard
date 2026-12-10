@@ -277,6 +277,10 @@ const (
 	TranscriptRole_TRANSCRIPT_ROLE_NOTICE TranscriptRole = 4
 	// 较早的对话被压缩后取代它们的那段摘要。
 	TranscriptRole_TRANSCRIPT_ROLE_SUMMARY TranscriptRole = 5
+	// 主智能体派给子智能体的任务，或者它后来补充的要求。
+	TranscriptRole_TRANSCRIPT_ROLE_AGENT_TASK TranscriptRole = 6
+	// 子智能体交回的结果。
+	TranscriptRole_TRANSCRIPT_ROLE_AGENT_REPORT TranscriptRole = 7
 )
 
 // Enum value maps for TranscriptRole.
@@ -288,14 +292,18 @@ var (
 		3: "TRANSCRIPT_ROLE_TOOL",
 		4: "TRANSCRIPT_ROLE_NOTICE",
 		5: "TRANSCRIPT_ROLE_SUMMARY",
+		6: "TRANSCRIPT_ROLE_AGENT_TASK",
+		7: "TRANSCRIPT_ROLE_AGENT_REPORT",
 	}
 	TranscriptRole_value = map[string]int32{
-		"TRANSCRIPT_ROLE_UNSPECIFIED": 0,
-		"TRANSCRIPT_ROLE_USER":        1,
-		"TRANSCRIPT_ROLE_ASSISTANT":   2,
-		"TRANSCRIPT_ROLE_TOOL":        3,
-		"TRANSCRIPT_ROLE_NOTICE":      4,
-		"TRANSCRIPT_ROLE_SUMMARY":     5,
+		"TRANSCRIPT_ROLE_UNSPECIFIED":  0,
+		"TRANSCRIPT_ROLE_USER":         1,
+		"TRANSCRIPT_ROLE_ASSISTANT":    2,
+		"TRANSCRIPT_ROLE_TOOL":         3,
+		"TRANSCRIPT_ROLE_NOTICE":       4,
+		"TRANSCRIPT_ROLE_SUMMARY":      5,
+		"TRANSCRIPT_ROLE_AGENT_TASK":   6,
+		"TRANSCRIPT_ROLE_AGENT_REPORT": 7,
 	}
 )
 
@@ -758,10 +766,12 @@ type Batch struct {
 	Model             string                 `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
 	SandboxImage      string                 `protobuf:"bytes,4,opt,name=sandbox_image,json=sandboxImage,proto3" json:"sandbox_image,omitempty"`
 	MaxRuntimeSeconds int32                  `protobuf:"varint,5,opt,name=max_runtime_seconds,json=maxRuntimeSeconds,proto3" json:"max_runtime_seconds,omitempty"`
-	CreatedAt         *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	Counts            *StatusCounts          `protobuf:"bytes,7,opt,name=counts,proto3" json:"counts,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 是否允许模型派出子智能体分担工作。
+	AllowSubagents bool                   `protobuf:"varint,8,opt,name=allow_subagents,json=allowSubagents,proto3" json:"allow_subagents,omitempty"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	Counts         *StatusCounts          `protobuf:"bytes,7,opt,name=counts,proto3" json:"counts,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Batch) Reset() {
@@ -827,6 +837,13 @@ func (x *Batch) GetMaxRuntimeSeconds() int32 {
 		return x.MaxRuntimeSeconds
 	}
 	return 0
+}
+
+func (x *Batch) GetAllowSubagents() bool {
+	if x != nil {
+		return x.AllowSubagents
+	}
+	return false
 }
 
 func (x *Batch) GetCreatedAt() *timestamppb.Timestamp {
@@ -916,9 +933,11 @@ type UsageEntry struct {
 	Model    string    `protobuf:"bytes,7,opt,name=model,proto3" json:"model,omitempty"`
 	Usage    *Usage    `protobuf:"bytes,8,opt,name=usage,proto3" json:"usage,omitempty"`
 	// 按单价折算的积分。
-	Credits       int64                  `protobuf:"varint,9,opt,name=credits,proto3" json:"credits,omitempty"`
-	OccurredAt    *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	Credits    int64                  `protobuf:"varint,9,opt,name=credits,proto3" json:"credits,omitempty"`
+	OccurredAt *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`
+	CreatedAt  *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// 这次请求是哪个子智能体发出的；主智能体的请求为空。
+	Agent         string `protobuf:"bytes,12,opt,name=agent,proto3" json:"agent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1030,6 +1049,13 @@ func (x *UsageEntry) GetCreatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *UsageEntry) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
 // 模型要求调用一次工具。
 type ToolCall struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1118,7 +1144,9 @@ type TranscriptMessage struct {
 	// 这条回复因为达到输出长度上限被截断，内容不完整。
 	Truncated bool `protobuf:"varint,9,opt,name=truncated,proto3" json:"truncated,omitempty"`
 	// 这次调用没有执行：模型的回复被截断，调用参数不完整。
-	Skipped       bool `protobuf:"varint,10,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	Skipped bool `protobuf:"varint,10,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	// 这条记录属于哪个子智能体（名字）；主智能体的记录为空。
+	Agent         string `protobuf:"bytes,11,opt,name=agent,proto3" json:"agent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1223,6 +1251,13 @@ func (x *TranscriptMessage) GetSkipped() bool {
 	return false
 }
 
+func (x *TranscriptMessage) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
 var File_codeyard_v1_common_proto protoreflect.FileDescriptor
 
 const file_codeyard_v1_common_proto_rawDesc = "" +
@@ -1272,13 +1307,14 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"\arunning\x18\x02 \x01(\x05R\arunning\x12\x1c\n" +
 	"\tsucceeded\x18\x03 \x01(\x05R\tsucceeded\x12\x16\n" +
 	"\x06failed\x18\x04 \x01(\x05R\x06failed\x12\x1c\n" +
-	"\tcancelled\x18\x05 \x01(\x05R\tcancelled\"\x92\x02\n" +
+	"\tcancelled\x18\x05 \x01(\x05R\tcancelled\"\xbb\x02\n" +
 	"\x05Batch\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12 \n" +
 	"\vinstruction\x18\x02 \x01(\tR\vinstruction\x12\x14\n" +
 	"\x05model\x18\x03 \x01(\tR\x05model\x12#\n" +
 	"\rsandbox_image\x18\x04 \x01(\tR\fsandboxImage\x12.\n" +
-	"\x13max_runtime_seconds\x18\x05 \x01(\x05R\x11maxRuntimeSeconds\x129\n" +
+	"\x13max_runtime_seconds\x18\x05 \x01(\x05R\x11maxRuntimeSeconds\x12'\n" +
+	"\x0fallow_subagents\x18\b \x01(\bR\x0eallowSubagents\x129\n" +
 	"\n" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x121\n" +
 	"\x06counts\x18\a \x01(\v2\x19.codeyard.v1.StatusCountsR\x06counts\"\\\n" +
@@ -1286,7 +1322,7 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"\vquota_limit\x18\x01 \x01(\x03R\n" +
 	"quotaLimit\x12\x12\n" +
 	"\x04used\x18\x02 \x01(\x03R\x04used\x12\x1c\n" +
-	"\tavailable\x18\x03 \x01(\x03R\tavailable\"\xff\x02\n" +
+	"\tavailable\x18\x03 \x01(\x03R\tavailable\"\x95\x03\n" +
 	"\n" +
 	"UsageEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x19\n" +
@@ -1302,12 +1338,13 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"occurredAt\x129\n" +
 	"\n" +
-	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\x8c\x01\n" +
+	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x14\n" +
+	"\x05agent\x18\f \x01(\tR\x05agent\"\x8c\x01\n" +
 	"\bToolCall\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x125\n" +
 	"\targuments\x18\x03 \x01(\v2\x17.google.protobuf.StructR\targuments\x12%\n" +
-	"\x0earguments_json\x18\x04 \x01(\tR\rargumentsJson\"\xe2\x02\n" +
+	"\x0earguments_json\x18\x04 \x01(\tR\rargumentsJson\"\xf8\x02\n" +
 	"\x11TranscriptMessage\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12*\n" +
 	"\x02at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\x12/\n" +
@@ -1321,7 +1358,8 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"\vinterrupted\x18\b \x01(\bR\vinterrupted\x12\x1c\n" +
 	"\ttruncated\x18\t \x01(\bR\ttruncated\x12\x18\n" +
 	"\askipped\x18\n" +
-	" \x01(\bR\askipped*\xa8\x01\n" +
+	" \x01(\bR\askipped\x12\x14\n" +
+	"\x05agent\x18\v \x01(\tR\x05agent*\xa8\x01\n" +
 	"\n" +
 	"TaskStatus\x12\x1b\n" +
 	"\x17TASK_STATUS_UNSPECIFIED\x10\x00\x12\x16\n" +
@@ -1345,14 +1383,16 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"\tUsageKind\x12\x1a\n" +
 	"\x16USAGE_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10USAGE_KIND_MODEL\x10\x01\x12\x19\n" +
-	"\x15USAGE_KIND_COMPACTION\x10\x02*\xbd\x01\n" +
+	"\x15USAGE_KIND_COMPACTION\x10\x02*\xff\x01\n" +
 	"\x0eTranscriptRole\x12\x1f\n" +
 	"\x1bTRANSCRIPT_ROLE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14TRANSCRIPT_ROLE_USER\x10\x01\x12\x1d\n" +
 	"\x19TRANSCRIPT_ROLE_ASSISTANT\x10\x02\x12\x18\n" +
 	"\x14TRANSCRIPT_ROLE_TOOL\x10\x03\x12\x1a\n" +
 	"\x16TRANSCRIPT_ROLE_NOTICE\x10\x04\x12\x1b\n" +
-	"\x17TRANSCRIPT_ROLE_SUMMARY\x10\x05B;Z9github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1b\x06proto3"
+	"\x17TRANSCRIPT_ROLE_SUMMARY\x10\x05\x12\x1e\n" +
+	"\x1aTRANSCRIPT_ROLE_AGENT_TASK\x10\x06\x12 \n" +
+	"\x1cTRANSCRIPT_ROLE_AGENT_REPORT\x10\aB;Z9github.com/sakura5215/codeyard/gen/codeyard/v1;codeyardv1b\x06proto3"
 
 var (
 	file_codeyard_v1_common_proto_rawDescOnce sync.Once

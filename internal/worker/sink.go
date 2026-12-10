@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -35,7 +36,8 @@ type taskSink struct {
 	log  *slog.Logger
 	seq  int
 	mu   sync.Mutex
-	pend *pendingText
+	// pend 是攒着的文字，按来源（主智能体或某个子智能体）各攒一份：它们同时输出，不能混成一条。
+	pend map[textKey]*pendingText
 	stop chan struct{}
 	once sync.Once
 }
@@ -43,11 +45,22 @@ type taskSink struct {
 // pendingText 是攒着还没发的文字。
 type pendingText struct {
 	turn int
-	text []rune
+	// agent、name 是这段文字来自哪个子智能体及其名字；主智能体为空。
+	agent string
+	name  string
+	// since 是开始攒的时间，用来决定几份文字谁先发。
+	since time.Time
+	text  []rune
+}
+
+// textKey 区分攒着的文字来自哪个智能体的哪一轮。
+type textKey struct {
+	agent string
+	turn  int
 }
 
 func newTaskSink(w *Worker, task store.Task, base int) *taskSink {
-	s := &taskSink{w: w, task: task, log: w.log.With("task", task.ID), seq: base, stop: make(chan struct{})}
+	s := &taskSink{w: w, task: task, log: w.log.With("task", task.ID), seq: base, stop: make(chan struct{}), pend: map[textKey]*pendingText{}}
 	go s.flushLoop()
 	return s
 }
@@ -82,16 +95,18 @@ func (s *taskSink) Emit(_ context.Context, ev events.Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ev.Type == events.TypeTextDelta {
-		var p events.TextDeltaPayload
+		var p agentTextDelta
 		if err := ev.Decode(&p); err != nil {
 			return nil
 		}
-		if s.pend == nil || s.pend.turn != p.Turn {
+		key := textKey{agent: p.Agent, turn: p.Turn}
+		if s.pend[key] == nil {
 			s.flushTextLocked()
-			s.pend = &pendingText{turn: p.Turn}
+			s.pend[key] = &pendingText{turn: p.Turn, agent: p.Agent, name: p.AgentName, since: time.Now()}
 		}
-		s.pend.text = append(s.pend.text, []rune(p.Delta)...)
-		if len(s.pend.text) >= textFlushChars {
+		pt := s.pend[key]
+		pt.text = append(pt.text, []rune(p.Delta)...)
+		if len(pt.text) >= textFlushChars {
 			s.flushTextLocked()
 		}
 		return nil
@@ -103,18 +118,28 @@ func (s *taskSink) Emit(_ context.Context, ev events.Event) error {
 
 // flushTextLocked 把攒着的文字合并成一条事件发出去。调用方持有锁。
 func (s *taskSink) flushTextLocked() {
-	if s.pend == nil || len(s.pend.text) == 0 {
-		s.pend = nil
+	if len(s.pend) == 0 {
 		return
 	}
-	ev, err := events.New(string(s.task.ID), 0, events.TypeTextDelta, time.Now(), events.TextDeltaPayload{
-		Turn: s.pend.turn, Delta: string(s.pend.text),
-	})
-	s.pend = nil
-	if err != nil {
-		return
+	// 子智能体和主智能体同时输出时，各自的内容是连续的一段，按来源分开发，不交错。
+	pending := s.pend
+	s.pend = map[textKey]*pendingText{}
+	for _, key := range orderedKeys(pending) {
+		pt := pending[key]
+		if len(pt.text) == 0 {
+			continue
+		}
+		payload := any(events.TextDeltaPayload{Turn: pt.turn, Delta: string(pt.text)})
+		if key.agent != "" {
+			// 子智能体的事件和主智能体的同一种事件结构相同，只多出 agent 和 agent_name 两个字段。
+			payload = agentTextDelta{TextDeltaPayload: events.TextDeltaPayload{Turn: pt.turn, Delta: string(pt.text)}, Agent: pt.agent, AgentName: pt.name}
+		}
+		ev, err := events.New(string(s.task.ID), 0, events.TypeTextDelta, time.Now(), payload)
+		if err != nil {
+			continue
+		}
+		s.pushLocked(ev)
 	}
-	s.pushLocked(ev)
 }
 
 // pushLocked 给事件编号，存进数据库，发到消息队列。
@@ -136,9 +161,12 @@ func (s *taskSink) pushLocked(ev events.Event) {
 	}
 	// 生成摘要的请求也走模型，它的用量跟着压缩事件一起到达：在这里扣减额度并入账。
 	if ev.Type == events.TypeCompacted {
-		var p events.CompactedPayload
+		var p struct {
+			events.CompactedPayload
+			Agent string `json:"agent"`
+		}
 		if err := ev.Decode(&p); err == nil && p.Cost != nil {
-			s.chargeLocked(queue.UsageCompaction, p.Turn, store.Usage{
+			s.chargeLocked(queue.UsageCompaction, p.Turn, p.Agent, store.Usage{
 				PromptTokens: p.Cost.PromptTokens, CompletionTokens: p.Cost.CompletionTokens,
 				CachedTokens: p.Cost.CachedTokens, ReasoningTokens: p.Cost.ReasoningTokens,
 			})
@@ -146,13 +174,32 @@ func (s *taskSink) pushLocked(ev events.Event) {
 	}
 }
 
+// orderedKeys 按各份文字开始攒的先后排列，先攒的先发。
+func orderedKeys(pending map[textKey]*pendingText) []textKey {
+	keys := make([]textKey, 0, len(pending))
+	for k, pt := range pending {
+		_ = pt
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return pending[keys[i]].since.Before(pending[keys[j]].since) })
+	return keys
+}
+
+// agentTextDelta 是子智能体输出的一段文字在事件里的结构：和主智能体的文字片段相同，只多出来源。
+type agentTextDelta struct {
+	events.TextDeltaPayload
+	Agent     string `json:"agent,omitempty"`
+	AgentName string `json:"agent_name,omitempty"`
+}
+
 // charge 把一次模型请求的实际用量从额度里扣掉，发出扣费事件，再把用量发给计费进程入账。
 // 调用时机是这次请求的用量已经写进会话日志之后，原因见 chargeLocked。
-func (s *taskSink) charge(kind queue.UsageKind, turn int, u store.Usage) {
+// agent 是发出这次请求的子智能体的标识，主智能体的请求为空。
+func (s *taskSink) charge(kind queue.UsageKind, turn int, agent string, u store.Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.flushTextLocked()
-	s.chargeLocked(kind, turn, u)
+	s.chargeLocked(kind, turn, agent, u)
 }
 
 // chargeLocked 扣减额度并入账。调用方持有锁，并且攒着的文字已经发掉。
@@ -162,12 +209,12 @@ func (s *taskSink) charge(kind queue.UsageKind, turn int, u store.Usage) {
 // 崩溃后这一轮会被重新请求并再次扣减，租户多付一次。少扣可以接受，多扣不行。
 //
 // 单价在请求前的额度检查里已经读过一次，这里通常命中缓存，和检查时用的是同一个单价。
-func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, u store.Usage) {
+func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, agent string, u store.Usage) {
 	var credits int64
 	price, found, err := s.w.prices.Get(context.Background(), s.w.st, s.task.Model)
 	switch {
 	case err != nil:
-		s.log.Error("读取模型单价失败，这次用量不扣减额度", "kind", kind, "turn", turn, "err", err)
+		s.log.Error("读取模型单价失败，这次用量不扣减额度", "kind", kind, "turn", turn, "agent", agent, "err", err)
 	case found:
 		credits = price.Cost(u)
 	}
@@ -176,20 +223,20 @@ func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, u store.Usage) {
 		acc, charged, err := s.w.st.Charge(ctx, s.task.TenantID, credits)
 		cancel()
 		if err != nil {
-			s.log.ErrorContext(ctx, "扣减额度失败", "kind", kind, "turn", turn, "credits", credits, "err", err)
+			s.log.ErrorContext(ctx, "扣减额度失败", "kind", kind, "turn", turn, "agent", agent, "credits", credits, "err", err)
 		} else if ev, eerr := events.New(string(s.task.ID), 0, events.TypeCreditsCharged, time.Now(), events.CreditsChargedPayload{
-			Turn: turn, Kind: string(kind), Credits: credits, Charged: charged, Available: acc.Available,
+			Turn: turn, Kind: string(kind), Agent: agent, Credits: credits, Charged: charged, Available: acc.Available,
 		}); eerr != nil {
 			s.log.Error("构造扣费事件失败", "err", eerr)
 		} else {
 			s.pushLocked(ev)
 			if charged < credits {
-				s.log.Warn("额度已用尽，这次请求的花费没有扣完", "kind", kind, "turn", turn, "credits", credits, "charged", charged)
+				s.log.Warn("额度已用尽，这次请求的花费没有扣完", "kind", kind, "turn", turn, "agent", agent, "credits", credits, "charged", charged)
 			}
 		}
 	}
 	// 用量明细照常入账：账本记录的是按单价算出的花费，和额度实际扣了多少无关。
-	s.w.publishUsage(s.task, kind, turn, toLLMUsage(u))
+	s.w.publishUsage(s.task, kind, turn, agent, toLLMUsage(u))
 }
 
 func toLLMUsage(u store.Usage) llm.Usage {

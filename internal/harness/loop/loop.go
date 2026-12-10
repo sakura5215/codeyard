@@ -38,7 +38,7 @@ import (
 )
 
 // Version 是 harness 的版本号，写进每个任务的会话日志，用来比较不同版本的效果。
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Status 是一次运行的结束方式。
 type Status string
@@ -95,6 +95,12 @@ type Config struct {
 	SystemPrompt  string
 	Temperature   float64
 	MaxToolOutput int
+	// MaxConcurrentAgents 是一个任务里同时运行的子智能体数量上限，0 表示 4。
+	MaxConcurrentAgents int
+	// MaxAgentTurns 是每个子智能体做一次任务最多的轮数，0 表示 30。
+	MaxAgentTurns int
+	// AgentRuntime 是每个子智能体做一次任务的最长时间，0 表示 15 分钟。
+	AgentRuntime time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -114,6 +120,33 @@ func (c Config) withDefaults() Config {
 		c.Toolset = tools.ToolsetCoder
 	}
 	return c
+}
+
+// maxConcurrentAgents 返回同时运行的子智能体数量上限。
+func (c Config) maxConcurrentAgents() int {
+	if c.MaxConcurrentAgents <= 0 {
+		return 4
+	}
+	return c.MaxConcurrentAgents
+}
+
+// maxAgentsTotal 是一个任务里最多一共派出多少个子智能体：同时运行上限的 4 倍。关闭掉的也计入。
+func (c Config) maxAgentsTotal() int { return c.maxConcurrentAgents() * 4 }
+
+// agentMaxTurns 返回每个子智能体做一次任务的轮数上限。
+func (c Config) agentMaxTurns() int {
+	if c.MaxAgentTurns <= 0 {
+		return 30
+	}
+	return c.MaxAgentTurns
+}
+
+// agentRuntime 返回每个子智能体做一次任务的时间上限。
+func (c Config) agentRuntime() time.Duration {
+	if c.AgentRuntime <= 0 {
+		return 15 * time.Minute
+	}
+	return c.AgentRuntime
 }
 
 // Control 让外部在每一轮开始前告诉主循环任务是否已被取消。
@@ -208,6 +241,11 @@ type Options struct {
 	Inbox Inbox
 	// OnUsage 在每轮请求结束后收到该轮的 token 用量。
 	OnUsage func(ctx context.Context, turn int, usage llm.Usage)
+	// OnAgentUsage 和 OnUsage 相同，只是它收到的是子智能体的请求用量；id 是子智能体的标识。
+	// OnUsage 只收主智能体的请求，两者不会对同一次请求重复调用。
+	OnAgentUsage func(ctx context.Context, id string, turn int, usage llm.Usage)
+	// SubAgents 为 true 时主智能体可以派出子智能体（见 agents.go）。
+	SubAgents bool
 	// WorkspaceReset 为 true 时，Resume 会在对话里追加一条说明：工作区是重新检出的，
 	// 上次运行对文件做的修改已经不在了。worker 在恢复任务、但找不到原来的工作区时设置它。
 	WorkspaceReset bool
@@ -331,6 +369,8 @@ func (h *Harness) Resume(ctx context.Context, taskID string, sess *session.Log, 
 		r.toolset = state.Start.Toolset
 	}
 	r.hist.Replace(state.Messages)
+	// 上次运行里子智能体用掉的用量接着计入这个会话的累计用量。
+	r.seedSub(ctx, entries)
 	// 上次运行已经交给过模型的中途消息记在这里：队列里如果还有没确认的，恢复时不再重复交给模型。
 	r.delivered = state.MessageIDs
 	if state.Completed() {
@@ -377,6 +417,7 @@ func (h *Harness) Continue(ctx context.Context, taskID string, sess *session.Log
 		r.toolset = state.Start.Toolset
 	}
 	r.hist.Replace(state.Messages)
+	r.seedSub(ctx, entries)
 	r.delivered = state.MessageIDs
 
 	start.ContextWindow = h.cfg.ContextWindow

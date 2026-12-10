@@ -16,26 +16,36 @@ const (
 	UsageCompaction UsageKind = "compaction"
 )
 
-// UsageEventID 按任务、类型和轮数拼出用量事件的标识。
+// UsageEventID 按任务、类型、子智能体和轮数拼出用量事件的标识。
 //
-// 一个任务的某一轮只会产生一次这种类型的用量，所以这个标识是确定的：
+// 一个智能体的某一轮只会产生一次这种类型的用量，所以这个标识是确定的：
 // 消息队列把同一个事件投递两次时，账本靠它的唯一索引只写入一次。
-func UsageEventID(taskID ID, kind UsageKind, turn int) string {
+// 子智能体的轮数和主智能体各自从 1 数起，所以 agent 不为空时标识里带上它，两边的用量才不会撞在一起。
+// agent 为空时标识和没有子智能体时完全一样。
+func UsageEventID(taskID ID, kind UsageKind, turn int, agent ...string) string {
 	code := "m"
 	if kind == UsageCompaction {
 		code = "c"
 	}
-	return fmt.Sprintf("%s:%s:%d", taskID, code, turn)
+	who := ""
+	for _, a := range agent {
+		if a != "" {
+			who = a + ":"
+		}
+	}
+	return fmt.Sprintf("%s:%s:%s%d", taskID, code, who, turn)
 }
 
 // UsageEntry 是用量账本里的一行。
 type UsageEntry struct {
-	ID         int64
-	EventID    string
-	TaskID     ID
-	TenantID   ID
-	Turn       int
-	Kind       UsageKind
+	ID       int64
+	EventID  string
+	TaskID   ID
+	TenantID ID
+	Turn     int
+	Kind     UsageKind
+	// Agent 是发出这次请求的子智能体的标识；主智能体的请求为空。
+	Agent      string
 	Model      string
 	Usage      Usage
 	Credits    int64
@@ -102,8 +112,8 @@ func (s *Store) AppendUsage(ctx context.Context, entries []UsageEntry) (int64, e
 	}
 	defer tx.Rollback()
 	stmt, err := tx.PrepareContext(ctx, `INSERT IGNORE INTO usage_ledger
-		(event_id, task_id, tenant_id, turn, kind, model, prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, credits, occurred_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(event_id, task_id, tenant_id, turn, kind, agent, model, prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, credits, occurred_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, translate(err)
 	}
@@ -111,7 +121,7 @@ func (s *Store) AppendUsage(ctx context.Context, entries []UsageEntry) (int64, e
 	now := s.now()
 	var inserted int64
 	for _, e := range entries {
-		res, err := stmt.ExecContext(ctx, e.EventID, e.TaskID, e.TenantID, e.Turn, e.Kind, e.Model,
+		res, err := stmt.ExecContext(ctx, e.EventID, e.TaskID, e.TenantID, e.Turn, e.Kind, e.Agent, e.Model,
 			e.Usage.PromptTokens, e.Usage.CompletionTokens, e.Usage.CachedTokens, e.Usage.ReasoningTokens, e.Credits, e.OccurredAt, now)
 		if err != nil {
 			return 0, translate(err)
@@ -130,7 +140,7 @@ func (s *Store) AppendUsage(ctx context.Context, entries []UsageEntry) (int64, e
 
 // ListUsage 按写入顺序列出一个任务的全部用量明细。
 func (s *Store) ListUsage(ctx context.Context, taskID ID) ([]UsageEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, event_id, task_id, tenant_id, turn, kind, model, prompt_tokens, completion_tokens,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, event_id, task_id, tenant_id, turn, kind, agent, model, prompt_tokens, completion_tokens,
 		cached_tokens, reasoning_tokens, credits, occurred_at, created_at FROM usage_ledger WHERE task_id = ? ORDER BY id`, taskID)
 	if err != nil {
 		return nil, translate(err)
@@ -139,7 +149,7 @@ func (s *Store) ListUsage(ctx context.Context, taskID ID) ([]UsageEntry, error) 
 	var out []UsageEntry
 	for rows.Next() {
 		var e UsageEntry
-		if err := rows.Scan(&e.ID, &e.EventID, &e.TaskID, &e.TenantID, &e.Turn, &e.Kind, &e.Model, &e.Usage.PromptTokens,
+		if err := rows.Scan(&e.ID, &e.EventID, &e.TaskID, &e.TenantID, &e.Turn, &e.Kind, &e.Agent, &e.Model, &e.Usage.PromptTokens,
 			&e.Usage.CompletionTokens, &e.Usage.CachedTokens, &e.Usage.ReasoningTokens, &e.Credits, &e.OccurredAt, &e.CreatedAt); err != nil {
 			return nil, err
 		}

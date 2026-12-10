@@ -15,7 +15,9 @@ type Batch struct {
 	Model             string
 	SandboxImage      string
 	MaxRuntimeSeconds int
-	CreatedAt         time.Time
+	// AllowSubagents 为 false 时模型不能派出子智能体，任务只由一个智能体完成。
+	AllowSubagents bool
+	CreatedAt      time.Time
 }
 
 // CreateBatch 新建批次。
@@ -28,8 +30,8 @@ func (s *Store) CreateBatch(ctx context.Context, b Batch) (Batch, error) {
 		b.ID = id
 	}
 	b.CreatedAt = s.now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO batches (id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, b.ID, b.TenantID, b.Instruction, b.Model, b.SandboxImage, b.MaxRuntimeSeconds, b.CreatedAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO batches (id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, allow_subagents, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b.ID, b.TenantID, b.Instruction, b.Model, b.SandboxImage, b.MaxRuntimeSeconds, b.AllowSubagents, b.CreatedAt)
 	if err != nil {
 		return b, translate(err)
 	}
@@ -39,9 +41,9 @@ func (s *Store) CreateBatch(ctx context.Context, b Batch) (Batch, error) {
 // GetBatch 按标识读取批次。
 func (s *Store) GetBatch(ctx context.Context, id ID) (Batch, error) {
 	var b Batch
-	err := translate(s.db.QueryRowContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, created_at
+	err := translate(s.db.QueryRowContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, allow_subagents, created_at
 		FROM batches WHERE id = ?`, id).
-		Scan(&b.ID, &b.TenantID, &b.Instruction, &b.Model, &b.SandboxImage, &b.MaxRuntimeSeconds, &b.CreatedAt))
+		Scan(&b.ID, &b.TenantID, &b.Instruction, &b.Model, &b.SandboxImage, &b.MaxRuntimeSeconds, &b.AllowSubagents, &b.CreatedAt))
 	return b, err
 }
 
@@ -52,7 +54,7 @@ func (s *Store) ListBatches(ctx context.Context, tenantID ID, before ID, limit i
 	if before == "" {
 		before = maxID
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, tenant_id, instruction, model, sandbox_image, max_runtime_seconds, allow_subagents, created_at
 		FROM batches WHERE tenant_id = ? AND id < ? ORDER BY id DESC LIMIT ?`, tenantID, before, limit)
 	if err != nil {
 		return nil, translate(err)
@@ -61,7 +63,7 @@ func (s *Store) ListBatches(ctx context.Context, tenantID ID, before ID, limit i
 	var out []Batch
 	for rows.Next() {
 		var b Batch
-		if err := rows.Scan(&b.ID, &b.TenantID, &b.Instruction, &b.Model, &b.SandboxImage, &b.MaxRuntimeSeconds, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.TenantID, &b.Instruction, &b.Model, &b.SandboxImage, &b.MaxRuntimeSeconds, &b.AllowSubagents, &b.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, b)

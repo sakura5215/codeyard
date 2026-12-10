@@ -1,5 +1,9 @@
 // Package session 是任务会话的事件日志，也是断点恢复的唯一依据。
 //
+// 任务里除了主智能体，还可能有它派出的子智能体（见 loop 包）。子智能体的记录也写进同一份日志，
+// 每条记录用 Agent 字段标明属于哪个子智能体；主智能体的记录 Agent 为空。
+// 重放时按这个字段把各自的对话分开。
+//
 // 日志只追加：任务里的每一步（用户指令、模型回复、工具结果、上下文压缩、运行结束）都按顺序记一条。
 // 进程重启后，从日志重放出对话内容，任务从断点继续。
 //
@@ -46,6 +50,15 @@ const (
 	// KindRunEnd 是一次运行结束时的记录：任务完成、失败、被取消等。
 	// 运行过几次，日志里就有几条这样的记录，只有排在日志末尾的那条有效。
 	KindRunEnd Kind = "run_end"
+
+	// KindAgentStart 是一个子智能体被派出时的记录，写在子智能体自己的记录里：它的名字和主智能体交给它的第一个任务。
+	KindAgentStart Kind = "agent_start"
+	// KindAgentInput 是主智能体发给子智能体的一句话，写在子智能体自己的记录里：给它正在做的任务补充要求，
+	// 或者在它做完之后交给它一个新的任务。
+	KindAgentInput Kind = "agent_input"
+	// KindAgentReport 是子智能体的一次结果交到主智能体手里的记录，写在主智能体的记录里。
+	// 主智能体每收到一个结果记一条；进程重启之后靠它认出哪些结果已经交给过主智能体。
+	KindAgentReport Kind = "agent_report"
 )
 
 // Entry 是日志里的一条记录。
@@ -55,6 +68,8 @@ type Entry struct {
 	At      time.Time       `json:"at"`
 	Kind    Kind            `json:"kind"`
 	Payload json.RawMessage `json:"payload"`
+	// Agent 是这条记录所属的子智能体的标识；主智能体的记录为空。
+	Agent string `json:"agent,omitempty"`
 }
 
 // StartPayload 是一次运行开始时记录的信息。会话里的每个任务开始运行时记一条。
@@ -157,6 +172,47 @@ type RunEndPayload struct {
 	Took time.Duration `json:"took"`
 }
 
+// AgentStartPayload 是子智能体被派出时的信息，是它记录里的第一条。
+type AgentStartPayload struct {
+	// ID 是子智能体的标识，在同一份日志里唯一。
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Task 是主智能体交给它的第一个任务。
+	Task string `json:"task"`
+}
+
+// AgentInputPayload 是主智能体发给子智能体的一句话。
+type AgentInputPayload struct {
+	Text string `json:"text"`
+	// FollowUp 为 true 表示这是在子智能体做完上一个任务之后交给它的新任务；
+	// 为 false 表示是给它正在做的任务的补充要求。
+	FollowUp bool `json:"follow_up,omitempty"`
+}
+
+// AgentReportPayload 是子智能体的一次结果交到主智能体手里时的信息。
+type AgentReportPayload struct {
+	AgentID string `json:"agent_id"`
+	Name    string `json:"name"`
+	// Assignment 是这个结果对应第几个交给它的任务，从 1 开始。
+	Assignment int `json:"assignment"`
+	// Status 是子智能体这一次的结束方式，取值与主循环的 Status 相同，另外还有 interrupted（结果未知）。
+	// 它只在交给主智能体的文字里出现 running（等待到时间了、子智能体还在做），不写进日志。
+	Status string `json:"status"`
+	// Text 是子智能体的最终回答，出错或中途中断时可能为空。
+	Text string `json:"text,omitempty"`
+	// Err 在出错或停下时说明原因。
+	Err string `json:"error,omitempty"`
+	// ViaWait 为 true 表示主智能体是在"等待"工具里直接拿到这个结果的（内容在工具结果里），
+	// 对话里不再另加一条消息。
+	ViaWait bool `json:"via_wait,omitempty"`
+	// Overlap 列出这个子智能体改过、同时别的智能体（主智能体或另一个子智能体）也改过的文件。
+	Overlap []string `json:"overlap,omitempty"`
+	// RanCommands 为 true 表示这个子智能体运行过命令，命令改了哪些文件无法追踪。
+	RanCommands bool `json:"ran_commands,omitempty"`
+	// Interrupted 为 true 表示结果未知：执行器在子智能体运行时中断，恢复后它已经不在运行。
+	Interrupted bool `json:"interrupted,omitempty"`
+}
+
 // Store 保存会话日志的记录。一个 Store 对应一个会话。
 type Store interface {
 	// Append 写入一条记录。返回时这条记录已经可靠地保存，进程崩溃也不会丢失。
@@ -192,8 +248,14 @@ func Open(ctx context.Context, store Store) (*Log, error) {
 	return &Log{store: store, entries: entries, next: next}, nil
 }
 
-// Append 追加一条记录。它把记录可靠地保存之后才返回，所以返回时这条记录已经不会因为进程崩溃而丢失。
+// Append 追加一条主智能体的记录。它把记录可靠地保存之后才返回，所以返回时这条记录已经不会因为进程崩溃而丢失。
 func (l *Log) Append(ctx context.Context, kind Kind, payload any) (Entry, error) {
+	return l.AppendAs(ctx, "", kind, payload)
+}
+
+// AppendAs 追加一条属于某个子智能体的记录（agent 是它的标识）。主循环和子智能体可能同时写日志，
+// 序号在锁内分配，每条记录的序号仍然严格递增。
+func (l *Log) AppendAs(ctx context.Context, agent string, kind Kind, payload any) (Entry, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return Entry{}, fmt.Errorf("session: 序列化 %s 记录: %w", kind, err)
@@ -206,7 +268,7 @@ func (l *Log) Append(ctx context.Context, kind Kind, payload any) (Entry, error)
 	if err := ctx.Err(); err != nil {
 		return Entry{}, err
 	}
-	e := Entry{Seq: l.next + 1, At: time.Now(), Kind: kind, Payload: raw}
+	e := Entry{Seq: l.next + 1, At: time.Now(), Kind: kind, Payload: raw, Agent: agent}
 	if err := l.store.Append(ctx, e); err != nil {
 		return Entry{}, fmt.Errorf("session: 写入 %s 记录: %w", kind, err)
 	}

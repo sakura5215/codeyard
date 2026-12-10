@@ -140,8 +140,10 @@ type BatchOptions struct {
 	SandboxImage string `protobuf:"bytes,3,opt,name=sandbox_image,json=sandboxImage,proto3" json:"sandbox_image,omitempty"`
 	// 最长运行时间。为 0 时使用平台的默认值。
 	MaxRuntimeSeconds int32 `protobuf:"varint,4,opt,name=max_runtime_seconds,json=maxRuntimeSeconds,proto3" json:"max_runtime_seconds,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 是否允许模型派出子智能体分担工作（见 spawn_agent 工具）。省略时为允许。
+	AllowSubagents *bool `protobuf:"varint,5,opt,name=allow_subagents,json=allowSubagents,proto3,oneof" json:"allow_subagents,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *BatchOptions) Reset() {
@@ -200,6 +202,13 @@ func (x *BatchOptions) GetMaxRuntimeSeconds() int32 {
 		return x.MaxRuntimeSeconds
 	}
 	return 0
+}
+
+func (x *BatchOptions) GetAllowSubagents() bool {
+	if x != nil && x.AllowSubagents != nil {
+		return *x.AllowSubagents
+	}
+	return false
 }
 
 type SubmitTaskInput struct {
@@ -1298,12 +1307,14 @@ var File_codeyard_v1_codeyard_proto protoreflect.FileDescriptor
 
 const file_codeyard_v1_codeyard_proto_rawDesc = "" +
 	"\n" +
-	"\x1acodeyard/v1/codeyard.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x18codeyard/v1/events.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9b\x01\n" +
+	"\x1acodeyard/v1/codeyard.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x18codeyard/v1/events.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xdd\x01\n" +
 	"\fBatchOptions\x12 \n" +
 	"\vinstruction\x18\x01 \x01(\tR\vinstruction\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12#\n" +
 	"\rsandbox_image\x18\x03 \x01(\tR\fsandboxImage\x12.\n" +
-	"\x13max_runtime_seconds\x18\x04 \x01(\x05R\x11maxRuntimeSeconds\"\x98\x01\n" +
+	"\x13max_runtime_seconds\x18\x04 \x01(\x05R\x11maxRuntimeSeconds\x12,\n" +
+	"\x0fallow_subagents\x18\x05 \x01(\bH\x00R\x0eallowSubagents\x88\x01\x01B\x12\n" +
+	"\x10_allow_subagents\"\x98\x01\n" +
 	"\x0fSubmitTaskInput\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x1f\n" +
@@ -1501,6 +1512,7 @@ func file_codeyard_v1_codeyard_proto_init() {
 	}
 	file_codeyard_v1_common_proto_init()
 	file_codeyard_v1_events_proto_init()
+	file_codeyard_v1_codeyard_proto_msgTypes[0].OneofWrappers = []any{}
 	file_codeyard_v1_codeyard_proto_msgTypes[13].OneofWrappers = []any{
 		(*SendMessageResponse_Task)(nil),
 		(*SendMessageResponse_Message)(nil),

@@ -14,6 +14,8 @@
 //	fake-coder           正常表现，见上面的脚本
 //	fake-coder-truncate  第一次回复被截断：工具调用只写到一半就结束了（结束原因是 length）
 //	fake-coder-overflow  第二次请求被拒绝：对话放不进模型的上下文窗口（返回 400）
+//	fake-coder-agents    主智能体派出两个子智能体，各写一个文件，等它们做完后给出最终回答；
+//	                    子智能体自己按"在 a.txt 里写入 A"这样的任务写文件
 //
 // 生成摘要的请求（系统提示词以"你在压缩"开头）返回一段固定的摘要文字，不调用工具。
 package main
@@ -24,6 +26,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -145,6 +148,8 @@ func main() {
 		case req.Model == "fake-coder-overflow" && toolResults == 1 && !compacted:
 			// 对话已经有一条执行过的工具结果、还没有压缩过：拒绝这一次请求。
 			refused = true
+		case req.Model == "fake-coder-agents":
+			text, calls = agentScript(req, toolResults)
 		default:
 			text, calls = script(toolResults, later)
 			if req.Model == "fake-coder-truncate" && toolResults == 0 && skipped == 0 && !compacted {
@@ -265,6 +270,35 @@ func script(toolResults int, later []string) (string, []call) {
 	}
 	return fmt.Sprintf("任务完成：已创建 hello.py，并确认它的内容是 print('hello from codeyard')。任务进行期间你另外说了：%s。",
 		strings.Join(later, "；")), nil
+}
+
+// agentScript 是 fake-coder-agents 的脚本。同一个假服务同时扮演主智能体和它的子智能体，靠对话的第一条消息区分：
+// 子智能体的对话以主智能体交给它的任务开头，主智能体的对话以用户的要求开头。
+func agentScript(req request, toolResults int) (string, []call) {
+	if len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Content, "[主智能体交给你的任务]") {
+		// 子智能体：任务说明是"在 a.txt 里写入 A"。
+		file, text := "a.txt", "A"
+		if m := regexp.MustCompile(`在 (\S+) 里写入 (\S+)`).FindStringSubmatch(req.Messages[0].Content); m != nil {
+			file, text = m[1], m[2]
+		}
+		switch toolResults {
+		case 0:
+			return "我先写文件。", []call{{ID: "call_write", Name: "write_file", Args: fmt.Sprintf(`{"path":%q,"content":%q}`, file, text)}}
+		case 1:
+			return "再读一遍确认内容。", []call{{ID: "call_read", Name: "read_file", Args: fmt.Sprintf(`{"path":%q}`, file)}}
+		}
+		return fmt.Sprintf("已在 %s 里写入 %s，并确认了内容。", file, text), nil
+	}
+	switch toolResults {
+	case 0:
+		return "我把两个文件分给两个子智能体同时写。", []call{
+			{ID: "call_spawn_1", Name: "spawn_agent", Args: `{"task":"在 a.txt 里写入 A，然后读一遍确认内容。","name":"写甲"}`},
+			{ID: "call_spawn_2", Name: "spawn_agent", Args: `{"task":"在 b.txt 里写入 B，然后读一遍确认内容。"}`},
+		}
+	case 2:
+		return "等它们做完。", []call{{ID: "call_wait", Name: "wait_agent", Args: `{}`}}
+	}
+	return "任务完成：两个子智能体分别写好了 a.txt（内容 A）和 b.txt（内容 B）。", nil
 }
 
 func describe(text string, calls []call) string {

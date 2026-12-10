@@ -813,7 +813,7 @@ var File_codeyard_v1_admin_proto protoreflect.FileDescriptor
 
 const file_codeyard_v1_admin_proto_rawDesc = "" +
 	"\n" +
-	"\x17codeyard/v1/admin.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xba\x01\n" +
+	"\x17codeyard/v1/admin.proto\x12\vcodeyard.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xba\x01\n" +
 	"\x06Tenant\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
@@ -944,7 +944,6 @@ func file_codeyard_v1_admin_proto_init() {
 	if File_codeyard_v1_admin_proto != nil {
 		return
 	}
-	file_codeyard_v1_common_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

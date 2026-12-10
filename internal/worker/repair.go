@@ -14,12 +14,12 @@ import (
 //
 // 用量事件的标识由任务、请求类型和轮数拼出来，是确定的：同一个事件被重复投递时，
 // 账本靠这个标识只写入一次。发送失败只记日志，这一笔用量会缺失，不会重复计费。
-func (w *Worker) publishUsage(task store.Task, kind queue.UsageKind, turn int, u llm.Usage) {
-	msg := queue.NewUsageMessage(task.ID, task.TenantID, kind, turn, task.Model, toStoreUsage(u), time.Now())
+func (w *Worker) publishUsage(task store.Task, kind queue.UsageKind, turn int, agent string, u llm.Usage) {
+	msg := queue.NewAgentUsageMessage(task.ID, task.TenantID, kind, turn, agent, task.Model, toStoreUsage(u), time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := w.prod.Publish(ctx, queue.TopicUsage, string(task.TenantID), msg); err != nil {
-		w.log.ErrorContext(ctx, "发送用量事件失败", "task", task.ID, "kind", kind, "turn", turn, "err", err)
+		w.log.ErrorContext(ctx, "发送用量事件失败", "task", task.ID, "kind", kind, "turn", turn, "agent", agent, "err", err)
 	}
 }
 
