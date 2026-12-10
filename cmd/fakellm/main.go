@@ -272,13 +272,20 @@ func script(toolResults int, later []string) (string, []call) {
 		strings.Join(later, "；")), nil
 }
 
-// agentScript 是 fake-coder-agents 的脚本。同一个假服务同时扮演主智能体和它的子智能体，靠对话的第一条消息区分：
-// 子智能体的对话以主智能体交给它的任务开头，主智能体的对话以用户的要求开头。
+// agentScript 是 fake-coder-agents 的脚本。同一个假服务同时扮演主智能体和它的子智能体，靠对话的第一条用户消息区分：
+// 子智能体的对话以主智能体交给它的任务开头，主智能体的对话以用户的要求开头。（第一条消息是系统提示词，所以要找第一条用户消息。）
 func agentScript(req request, toolResults int) (string, []call) {
-	if len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Content, "[主智能体交给你的任务]") {
+	first := ""
+	for _, m := range req.Messages {
+		if m.Role == "user" {
+			first = m.Content
+			break
+		}
+	}
+	if strings.HasPrefix(first, "[主智能体交给你的任务]") {
 		// 子智能体：任务说明是"在 a.txt 里写入 A"。
 		file, text := "a.txt", "A"
-		if m := regexp.MustCompile(`在 (\S+) 里写入 (\S+)`).FindStringSubmatch(req.Messages[0].Content); m != nil {
+		if m := regexp.MustCompile(`在 (\S+) 里写入 ([^，。]+)`).FindStringSubmatch(first); m != nil {
 			file, text = m[1], m[2]
 		}
 		switch toolResults {

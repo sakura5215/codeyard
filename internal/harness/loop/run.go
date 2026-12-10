@@ -250,6 +250,14 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 		} else {
 			truncated = 0
 		}
+		// 回复里的工具调用超过每轮上限时，只保留前一段：保留多了，这条回复本身就会把对话撑爆。
+		// 被截断的回复另有处理（下面的分支），不在这里改。
+		var note string
+		if reply.finish != llm.FinishLength {
+			t := r.trimToolCalls(reply.message.ToolCalls)
+			reply.message.ToolCalls = t.kept
+			note = t.notice()
+		}
 		if err := r.recordReply(ctx, turn, reply); err != nil {
 			return r.finish(ctx, StatusFailed, "", err), nil
 		}
@@ -269,8 +277,47 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 		if err := r.runTools(ctx, ws, turn, reply.message.ToolCalls); err != nil {
 			return r.finish(ctx, StatusFailed, "", err), nil
 		}
+		// 说明放在工具结果之后：带着工具调用的助手消息后面必须紧跟每个调用的结果。
+		if note != "" {
+			if err := r.appendNotice(ctx, note); err != nil {
+				return r.finish(ctx, StatusFailed, "", err), nil
+			}
+		}
 		r.emit(ctx, events.TypeTurnCompleted, events.TurnCompletedPayload{Turn: turn})
 	}
+}
+
+// trimmedCalls 是一条回复里的工具调用经过筛选之后留下的部分，以及被去掉的调用个数。
+type trimmedCalls struct {
+	kept    []llm.ToolCall
+	dropped int // 超出每轮上限而没有保留的调用个数
+}
+
+// notice 返回写给模型的说明：这条回复里的调用有几个执行了，其余的为什么没有执行。
+// 没有去掉任何调用时返回空字符串。
+func (t trimmedCalls) notice() string {
+	if t.dropped == 0 {
+		return ""
+	}
+	return fmt.Sprintf("系统提示：你上一条回复里有 %d 个工具调用，每一轮最多执行 %d 个，所以只有前 %d 个被执行并保留在对话里；"+
+		"其余 %d 个没有执行，也没有保留在对话里。请根据已有的结果接着做，把剩下的工作放到后面的轮次里。",
+		len(t.kept)+t.dropped, len(t.kept), len(t.kept), t.dropped)
+}
+
+// trimToolCalls 把一条回复里的工具调用截到每轮上限以内（见 trimmedCalls）。
+//
+// 模型（尤其是小模型）偶尔会一口气给出成百上千个调用。全部执行的话结果会占满模型的上下文窗口；
+// 只限制执行、把调用本身留在对话里也不够，因为一条带着上百个调用的回复本身就占几千个 token，
+// 后面的请求都发不出去。所以超出的调用既不执行，也不留在对话里，模型收到一条说明。
+//
+// 这里不区分"重复的调用"：同样的调用连发两次可能是有意为之（比如派出两个子智能体各自独立地
+// 做同一件事），去重会把它误伤。
+func (r *run) trimToolCalls(calls []llm.ToolCall) trimmedCalls {
+	limit := r.h.cfg.maxToolCallsPerTurn()
+	if len(calls) <= limit {
+		return trimmedCalls{kept: calls}
+	}
+	return trimmedCalls{kept: calls[:limit], dropped: len(calls) - limit}
 }
 
 // maxTruncatedReplies 是模型的回复连续被截断多少次之后，任务以失败结束。
@@ -314,7 +361,7 @@ func (r *run) recordReply(ctx context.Context, turn int, reply reply) error {
 		r.sub.add(reply.usage)
 		if r.h.opts.OnAgentUsage != nil {
 			h := r.h.opts
-			h.OnAgentUsage(ctx, r.agent.id, turn, reply.usage)
+			h.OnAgentUsage(ctx, r.agent.id, r.agent.name, turn, reply.usage)
 		}
 		return nil
 	}

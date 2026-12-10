@@ -65,7 +65,9 @@ type Config struct {
 	ContextWindow   int
 	MaxTurns        int
 	MaxOutputTokens int
-	Toolset         string
+	// MaxToolCallsPerTurn 是模型一条回复里最多保留并执行多少个工具调用，零值表示 16。
+	MaxToolCallsPerTurn int
+	Toolset             string
 	// 子智能体的上限，零值表示使用主循环的默认值（同时 4 个、每个每次最多 30 轮、15 分钟）。
 	MaxConcurrentAgents int
 	MaxAgentTurns       int
@@ -373,6 +375,7 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 	h := loop.New(loop.Config{
 		Model: task.Model, MaxRuntime: time.Duration(task.MaxRuntimeSeconds) * time.Second,
 		ContextWindow: w.cfg.ContextWindow, MaxTurns: w.cfg.MaxTurns, MaxOutputTokens: w.cfg.MaxOutputTokens, Toolset: w.cfg.Toolset,
+		MaxToolCallsPerTurn: w.cfg.MaxToolCallsPerTurn,
 		MaxConcurrentAgents: w.cfg.MaxConcurrentAgents, MaxAgentTurns: w.cfg.MaxAgentTurns, AgentRuntime: w.cfg.AgentRuntime,
 	}, w.provider(task.Model), reg, sink, loop.Options{
 		Control: loop.ControlFunc(func(cctx context.Context) (bool, error) {
@@ -387,11 +390,11 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 			return w.checkBudget(cctx, task, est)
 		}),
 		OnUsage: func(_ context.Context, turn int, usage llm.Usage) {
-			sink.charge(queue.UsageModel, turn, "", toStoreUsage(usage))
+			sink.charge(queue.UsageModel, turn, "", "", toStoreUsage(usage))
 		},
 		// 子智能体的请求同样扣减租户的额度、入账，账目里标明是哪个子智能体用的。
-		OnAgentUsage: func(_ context.Context, id string, turn int, usage llm.Usage) {
-			sink.charge(queue.UsageModel, turn, id, toStoreUsage(usage))
+		OnAgentUsage: func(_ context.Context, id, name string, turn int, usage llm.Usage) {
+			sink.charge(queue.UsageModel, turn, id, name, toStoreUsage(usage))
 		},
 		// 这个批次不允许派出子智能体时，模型看不到派出子智能体的工具。
 		SubAgents: batch.AllowSubagents,

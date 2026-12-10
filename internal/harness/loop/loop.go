@@ -92,9 +92,13 @@ type Config struct {
 	// Toolset 是任务可用的工具集，为空时使用 coder。
 	Toolset string
 	// SystemPrompt 为空时使用默认的系统提示词。
-	SystemPrompt  string
-	Temperature   float64
+	SystemPrompt string
+	Temperature  float64
+	// MaxToolOutput
 	MaxToolOutput int
+	// MaxToolCallsPerTurn 是模型一条回复里最多保留并执行多少个工具调用（取前几个），0 表示 16。
+	// 超出的调用不执行，也不留在对话里，见 trimToolCalls。
+	MaxToolCallsPerTurn int
 	// MaxConcurrentAgents 是一个任务里同时运行的子智能体数量上限，0 表示 4。
 	MaxConcurrentAgents int
 	// MaxAgentTurns 是每个子智能体做一次任务最多的轮数，0 表示 30。
@@ -120,6 +124,14 @@ func (c Config) withDefaults() Config {
 		c.Toolset = tools.ToolsetCoder
 	}
 	return c
+}
+
+// maxToolCallsPerTurn 返回模型一条回复里最多保留并执行多少个工具调用。
+func (c Config) maxToolCallsPerTurn() int {
+	if c.MaxToolCallsPerTurn <= 0 {
+		return 16
+	}
+	return c.MaxToolCallsPerTurn
 }
 
 // maxConcurrentAgents 返回同时运行的子智能体数量上限。
@@ -241,9 +253,9 @@ type Options struct {
 	Inbox Inbox
 	// OnUsage 在每轮请求结束后收到该轮的 token 用量。
 	OnUsage func(ctx context.Context, turn int, usage llm.Usage)
-	// OnAgentUsage 和 OnUsage 相同，只是它收到的是子智能体的请求用量；id 是子智能体的标识。
+	// OnAgentUsage 和 OnUsage 相同，只是它收到的是子智能体的请求用量；id 和 name 是子智能体的标识和名字。
 	// OnUsage 只收主智能体的请求，两者不会对同一次请求重复调用。
-	OnAgentUsage func(ctx context.Context, id string, turn int, usage llm.Usage)
+	OnAgentUsage func(ctx context.Context, id, name string, turn int, usage llm.Usage)
 	// SubAgents 为 true 时主智能体可以派出子智能体（见 agents.go）。
 	SubAgents bool
 	// WorkspaceReset 为 true 时，Resume 会在对话里追加一条说明：工作区是重新检出的，

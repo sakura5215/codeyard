@@ -163,10 +163,11 @@ func (s *taskSink) pushLocked(ev events.Event) {
 	if ev.Type == events.TypeCompacted {
 		var p struct {
 			events.CompactedPayload
-			Agent string `json:"agent"`
+			Agent     string `json:"agent"`
+			AgentName string `json:"agent_name"`
 		}
 		if err := ev.Decode(&p); err == nil && p.Cost != nil {
-			s.chargeLocked(queue.UsageCompaction, p.Turn, p.Agent, store.Usage{
+			s.chargeLocked(queue.UsageCompaction, p.Turn, p.Agent, p.AgentName, store.Usage{
 				PromptTokens: p.Cost.PromptTokens, CompletionTokens: p.Cost.CompletionTokens,
 				CachedTokens: p.Cost.CachedTokens, ReasoningTokens: p.Cost.ReasoningTokens,
 			})
@@ -194,12 +195,12 @@ type agentTextDelta struct {
 
 // charge 把一次模型请求的实际用量从额度里扣掉，发出扣费事件，再把用量发给计费进程入账。
 // 调用时机是这次请求的用量已经写进会话日志之后，原因见 chargeLocked。
-// agent 是发出这次请求的子智能体的标识，主智能体的请求为空。
-func (s *taskSink) charge(kind queue.UsageKind, turn int, agent string, u store.Usage) {
+// agent 和 name 是发出这次请求的子智能体的标识和名字，主智能体的请求都为空。
+func (s *taskSink) charge(kind queue.UsageKind, turn int, agent, name string, u store.Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.flushTextLocked()
-	s.chargeLocked(kind, turn, agent, u)
+	s.chargeLocked(kind, turn, agent, name, u)
 }
 
 // chargeLocked 扣减额度并入账。调用方持有锁，并且攒着的文字已经发掉。
@@ -209,7 +210,7 @@ func (s *taskSink) charge(kind queue.UsageKind, turn int, agent string, u store.
 // 崩溃后这一轮会被重新请求并再次扣减，租户多付一次。少扣可以接受，多扣不行。
 //
 // 单价在请求前的额度检查里已经读过一次，这里通常命中缓存，和检查时用的是同一个单价。
-func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, agent string, u store.Usage) {
+func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, agent, name string, u store.Usage) {
 	var credits int64
 	price, found, err := s.w.prices.Get(context.Background(), s.w.st, s.task.Model)
 	switch {
@@ -225,7 +226,7 @@ func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, agent string, u 
 		if err != nil {
 			s.log.ErrorContext(ctx, "扣减额度失败", "kind", kind, "turn", turn, "agent", agent, "credits", credits, "err", err)
 		} else if ev, eerr := events.New(string(s.task.ID), 0, events.TypeCreditsCharged, time.Now(), events.CreditsChargedPayload{
-			Turn: turn, Kind: string(kind), Agent: agent, Credits: credits, Charged: charged, Available: acc.Available,
+			Turn: turn, Kind: string(kind), Agent: agent, AgentName: name, Credits: credits, Charged: charged, Available: acc.Available,
 		}); eerr != nil {
 			s.log.Error("构造扣费事件失败", "err", eerr)
 		} else {

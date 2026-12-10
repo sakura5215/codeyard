@@ -47,7 +47,9 @@ func Worker(ctx context.Context) error {
 		ContextWindow:   envInt("CONTEXT_WINDOW", 32000),
 		MaxTurns:        envInt("MAX_TURNS", 80),
 		MaxOutputTokens: envInt("MAX_OUTPUT_TOKENS", 4096),
-		Toolset:         env("TOOLSET", ""),
+		// 模型一条回复里最多保留并执行多少个工具调用；超出的不执行也不留在对话里（见 loop 包的 trimToolCalls）。
+		MaxToolCallsPerTurn: envInt("MAX_TOOL_CALLS_PER_TURN", 16),
+		Toolset:             env("TOOLSET", ""),
 		// 子智能体的上限（见 loop 包的 Config）。任务自己不能改它们：一个租户不能靠派出很多子智能体绕过限制。
 		MaxConcurrentAgents: envInt("MAX_CONCURRENT_AGENTS", 4),
 		MaxAgentTurns:       envInt("MAX_AGENT_TURNS", 30),

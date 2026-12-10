@@ -44,29 +44,6 @@ export WORKER_ID=demo-worker
 export LOG_LEVEL=warn
 
 mkdir -p data/logs bin
-echo "== 13. sub-agents: the model hands two pieces of work to two sub-agents, which run at the same time in the same workspace =="
-agent_task=$(submit_model "$run_id-agents" "$key" fake-coder-agents)
-wait_done "$agent_task" "$key"
-curl -sf ""$BASE_URL"/v1/tasks/$agent_task" -H "Authorization: Bearer $key" \
-  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
-echo
-curl -sf ""$BASE_URL"/v1/sessions/$agent_task" -H "Authorization: Bearer $key" > data/logs/agents-session.json
-echo "conversation record: $(grep -o '"role":"[a-z_]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
-echo "records that belong to a sub-agent (its name): $(grep -o '"agent":"[^"]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
-echo "files written by the sub-agents:"
-read_workspace_file "$agent_task" a.txt
-read_workspace_file "$agent_task" b.txt
-echo "model requests in the usage ledger, by who made them:"
-curl -sf ""$BASE_URL"/v1/tasks/$agent_task/usage" -H "Authorization: Bearer $key" > data/logs/agents-usage.json
-echo "$(grep -o '"agent":"[^"]*"' data/logs/agents-usage.json | cut -d'"' -f4 | sort | uniq -c | tr '\n' ' ') ($(grep -o '"event_id"' data/logs/agents-usage.json | wc -l) rows in total; rows without an agent are the main agent's)"
-echo "A batch can turn sub-agents off: the model is then not even shown the tools for spawning them."
-solo=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
-  -d "{\"idempotency_key\":\"$run_id-solo\",\"batch\":{\"allow_subagents\":false},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
-solo_task=$(echo "$solo" | sed -E 's/.*"id":"([^"]+)".*/\1/')
-wait_done "$solo_task" "$key"
-solo_batch=$(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"batch_id":"[^"]*"' | cut -d'"' -f4)
-echo "batch of a task submitted that way: $(curl -sf ""$BASE_URL"/v1/batches/$solo_batch" -H "Authorization: Bearer $key" | grep -o '"allow_subagents":[a-z]*')"
-
 if [ -z "$E2E_MANAGED" ]; then
   go build -o bin/ ./cmd/gateway ./cmd/worker ./cmd/billing ./cmd/fakellm ./cmd/flowdump
 fi
@@ -118,6 +95,10 @@ curl -sf -X POST "$BASE_URL"/v1/admin/prices \
   -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' \
   -d '{"model":"fake-coder","prompt_per_million":2000,"cached_per_million":200,"completion_per_million":6000}'
 echo
+# The model used by step 13 (sub-agents) has a price too, so that the charges of sub-agents show up.
+curl -sf -X POST "$BASE_URL"/v1/admin/prices \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"fake-coder-agents","prompt_per_million":2000,"cached_per_million":200,"completion_per_million":6000}' > /dev/null
 
 echo "== 2. create a tenant and get an API key =="
 run_id="demo-$(date +%s)"
@@ -288,6 +269,32 @@ grpc_follow=$(grpc_client "$key" send "$grpc_task" -idem "$run_id-grpc-follow" -
 wait_done "$grpc_follow" "$key"
 echo "message sent over gRPC became a new task in the same session: $grpc_follow"
 echo "conversation so far, read over gRPC (role sequence): $(grpc_client "$key" session "$grpc_task" | grep -o '"role":"TRANSCRIPT_ROLE_[A-Z]*"' | sed -E 's/"role":"TRANSCRIPT_ROLE_//; s/"$//' | tr '\n' ' ')"
+
+echo "== 13. sub-agents: the model hands two pieces of work to two sub-agents, which run at the same time in the same workspace =="
+agent_task=$(submit_model "$run_id-agents" "$key" fake-coder-agents)
+wait_done "$agent_task" "$key"
+curl -sf ""$BASE_URL"/v1/tasks/$agent_task" -H "Authorization: Bearer $key" \
+  | sed -E 's/.*"status":"([a-z_]+)".*"output":"([^"]*)".*/status=\1  output=\2/'
+echo
+curl -sf ""$BASE_URL"/v1/sessions/$agent_task" -H "Authorization: Bearer $key" > data/logs/agents-session.json
+echo "conversation record: $(grep -o '"role":"[a-z_]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+echo "records that belong to a sub-agent (its name): $(grep -o '"agent":"[^"]*"' data/logs/agents-session.json | cut -d'"' -f4 | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+echo "files written by the sub-agents:"
+read_workspace_file "$agent_task" a.txt; echo
+read_workspace_file "$agent_task" b.txt; echo
+# The ledger is written by the billing process as usage events arrive; give it a moment.
+sleep 3
+echo "model requests in the usage ledger, by who made them:"
+curl -sf ""$BASE_URL"/v1/tasks/$agent_task/usage" -H "Authorization: Bearer $key" > data/logs/agents-usage.json
+echo "$(grep -o '"agent":"[^"]*"' data/logs/agents-usage.json | cut -d'"' -f4 | sort | uniq -c | tr '\n' ' ') ($(grep -o '"event_id"' data/logs/agents-usage.json | wc -l) rows in total; rows without an agent are the main agent's)"
+echo "charges by sub-agents (credits_charged progress events that carry a source): $(curl -sf --max-time 10 "$BASE_URL/v1/tasks/$agent_task/events?after=0" -H "Authorization: Bearer $key" | grep -c 'credits_charged.*"agent":"a' || true) (one per model request made by a sub-agent)"
+echo "A batch can turn sub-agents off: the model is then not even shown the tools for spawning them."
+solo=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+  -d "{\"idempotency_key\":\"$run_id-solo\",\"batch\":{\"allow_subagents\":false},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+solo_task=$(echo "$solo" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+wait_done "$solo_task" "$key"
+solo_batch=$(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"batch_id":"[^"]*"' | cut -d'"' -f4)
+echo "batch of a task submitted that way: allow_subagents=$(curl -sf ""$BASE_URL"/v1/batches/$solo_batch" -H "Authorization: Bearer $key" | grep -o '"allow_subagents":[a-z]*' | cut -d: -f2), status of its task: $(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"status":"[a-z_]*"' | head -1 | cut -d'"' -f4)"
 
 if [ -z "$E2E_MANAGED" ]; then
   echo "== message flow (what travelled through Kafka, in arrival order) =="

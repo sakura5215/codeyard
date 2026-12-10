@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sakura5215/codeyard/internal/billing"
 	"github.com/sakura5215/codeyard/internal/events"
 	"github.com/sakura5215/codeyard/internal/harness/sandbox"
 	"github.com/sakura5215/codeyard/internal/harness/session"
@@ -767,9 +768,31 @@ func TestWorkerRunsSubAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := tasks[0]
+	// 配上单价，用量才会产生扣费事件（没有单价的模型只入账、不扣积分）。
+	if err := st.UpsertPrice(ctx, store.Price{Model: "routed", PromptPerMillion: 2_000_000, CachedPerMillion: 200_000, CompletionPerMillion: 6_000_000}); err != nil {
+		t.Fatal(err)
+	}
 	provider := &routedScripted{}
 	w := newTestWorker(t, st, brokers, provider, nil)
 	startWorker(t, w)
+	// 账本由计费进程消费用量消息后写入，执行器不直接写。这里把计费进程也启动起来，
+	// 验证带子智能体标识的用量消息能走完全程、正确入账。
+	b := billing.New(billing.Config{KafkaBrokers: brokers, ReconcileEvery: time.Hour}, st,
+		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	bctx, bcancel := context.WithCancel(context.Background())
+	bdone := make(chan struct{})
+	go func() {
+		_ = b.Run(bctx)
+		close(bdone)
+	}()
+	t.Cleanup(func() {
+		bcancel()
+		select {
+		case <-bdone:
+		case <-time.After(10 * time.Second):
+			t.Error("计费进程没有在 10 秒内停止")
+		}
+	})
 	time.Sleep(3 * time.Second)
 	publishTask(t, w.prod, task.ID, task.TenantID)
 	done := waitForTask(t, st, task.ID)
@@ -785,7 +808,14 @@ func TestWorkerRunsSubAgents(t *testing.T) {
 		t.Errorf("任务的用量应是主智能体和子智能体加起来: %+v", done.Usage)
 	}
 	// 账本：主智能体第 1 轮和子智能体第 1 轮各有一行，不会因为轮数相同而互相覆盖。
-	entries, err := st.ListUsage(ctx, task.ID)
+	// 计费进程是异步入账的，等它写完。
+	var entries []store.UsageEntry
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		entries, err = st.ListUsage(ctx, task.ID)
+		if err != nil || len(entries) == 5 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if err != nil || len(entries) != 5 {
 		t.Fatalf("账本里应有 5 行用量: %d %v", len(entries), err)
 	}

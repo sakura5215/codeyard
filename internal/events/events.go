@@ -182,8 +182,9 @@ type CompactedPayload struct {
 type CreditsChargedPayload struct {
 	Turn int    `json:"turn"`
 	Kind string `json:"kind"` // model（模型请求） / compaction（生成摘要）
-	// Agent 是发出这次请求的子智能体的标识；主智能体的请求为空。
-	Agent string `json:"agent,omitempty"`
+	// Agent 是发出这次请求的子智能体的标识，AgentName 是它的名字；主智能体的请求都为空。
+	Agent     string `json:"agent,omitempty"`
+	AgentName string `json:"agent_name,omitempty"`
 	// Credits 是这次请求按单价算出的花费。
 	Credits int64 `json:"credits"`
 	// Charged 是实际从额度里扣掉的积分。它小于 Credits 说明额度已经用尽：

@@ -33,6 +33,11 @@ make test-k8s           连接本机的 kind 集群，在真实的 Kubernetes �
 make deploy-kind        部署到本机的 kind 集群并跑一遍端到端演示（需要 kind 和 kubectl）
 ```
 
+演示和测试用的是自带的假模型（`cmd/fakellm`）。换成真实模型时，启动接入层之前设置这几个环境变量：
+`LLM_BASE_URL`（OpenAI 兼容接口的地址）、`DEFAULT_MODEL`（模型名）、`LLM_API_KEY`（需要时）、
+`CONTEXT_WINDOW`（模型的上下文窗口，要和模型实际的一致，平台按它决定何时压缩对话）。
+vLLM 要带上 `--enable-auto-tool-choice --tool-call-parser hermes` 启动，否则它会拒绝带工具的请求。
+
 ## 任务在容器里执行
 
 模型的命令不直接在本机运行，而是在任务容器里执行。执行器默认使用 Docker，镜像由 `deploy/sandbox/Dockerfile` 构建：
@@ -187,6 +192,12 @@ POST /v1/tasks/<会话里任意一个任务>/continue
 提交任务时可以关掉它：在批次里设 `"allow_subagents": false`，这个批次里的任务只由一个智能体完成，模型看不到派出子智能体的工具。
 在进度事件里，子智能体产生的事件多出 `agent`（标识）和 `agent_name` 两个字段；子智能体交回结果时有一条 `agent_report` 事件。
 会话的对话记录里，子智能体自己的对话标在 `agent` 字段下。用量明细（`/v1/tasks/:id/usage`）的每一行有 `agent` 字段，主智能体的为空。
+
+## 每轮的工具调用上限
+
+模型一条回复里的工具调用，平台最多保留并执行前 16 个（`MAX_TOOL_CALLS_PER_TURN`）。更小一些的模型偶尔会在一条回复里发出上百个调用，
+全部留下的话，这一条回复就会占满模型的上下文窗口，后面的请求都发不出去。超出的调用不执行，也不留在对话里；
+模型会收到一条说明，知道有多少个没有执行，把剩下的工作放到后面的轮次。
 
 ## 额度
 
