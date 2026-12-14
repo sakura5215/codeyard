@@ -120,8 +120,7 @@ func (r *run) seedSub(ctx context.Context, entries []session.Entry) {
 // newChild 为主智能体的一个子智能体建立一次运行。它和主智能体写同一份会话日志、共用子智能体用量的计数和
 // 事件编号；对话用它自己的（第一次运行时是空的，之后接着上一次的），工具按子智能体的范围判断可用性。
 func (r *run) newChild(a *agent) *run {
-	h := r.h
-	// 调用方（agentPool.startLocked）持有锁，这里建好之后只有子智能体自己的协程使用它。
+	h := r.h // 调用方（agentPool.startLocked）持有锁，这里建好之后只有子智能体自己的协程使用它。
 	if a.hist == nil {
 		a.hist = history.New(h.hist)
 	}
