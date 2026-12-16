@@ -37,6 +37,9 @@ type taskResult struct {
 	ToolCalls     map[string]int `json:"tool_calls,omitempty"`
 	ElapsedMS     int64          `json:"elapsed_ms"`
 	AgentTurns    map[string]int `json:"agent_turns,omitempty"`
+
+	// Platform 是 platform 模式多采集的链路指标（direct 模式为空）。
+	Platform *platformStats `json:"platform,omitempty"`
 }
 
 // runReport 是一次跑批的全部结果。
@@ -52,6 +55,8 @@ type runReport struct {
 	StartedAt    time.Time    `json:"started_at"`
 	DurationMS   int64        `json:"duration_ms"`
 	Tasks        []taskResult `json:"tasks"`
+	// Recovery 是 platform 模式的恢复场景（杀掉 worker 续跑）的结果。
+	Recovery *recoveryReport `json:"recovery,omitempty"`
 }
 
 func (r runReport) passed() int {
@@ -121,6 +126,41 @@ func (r runReport) renderMarkdown() string {
 			t.Name, t.Category, t.RunStatus, mark, t.Turns, t.PromptTokens, t.CompletionTok,
 			t.CachedRatio*100, t.Compactions, t.TokensSaved, t.ContextPeak,
 			time.Duration(t.ElapsedMS)*time.Millisecond)
+	}
+
+	// platform 模式的链路指标明细
+	if r.hasPlatformStats() {
+		b.WriteString("\n## 平台链路指标\n\n")
+		b.WriteString("时间为客户端/台账口径：受理=提交接口响应时间；排队=开始-创建；运行=结束-开始；全链路=结束-创建。\n")
+		b.WriteString("事件延迟=事件时间戳与本地收到它的时刻之差（p50/p95）；计费滞后=账本第一行写入时间减该次请求发生时间。\n\n")
+		b.WriteString("| 任务 | 受理 | 排队 | 运行 | 全链路 | 事件数 | 事件延迟 p50 | p95 | 账本行数 | 积分 | 计费滞后 |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
+		for _, t := range r.Tasks {
+			p := t.Platform
+			if p == nil {
+				continue
+			}
+			fmt.Fprintf(&b, "| %s | %dms | %s | %s | %s | %d | %dms | %dms | %d | %d | %s |\n",
+				t.Name, p.SubmitMS, msDur(p.QueueMS), msDur(p.RunMS), msDur(p.TotalMS),
+				p.Events, p.EventP50MS, p.EventP95MS, p.UsageRows, p.Credits, lagCell(p.BillingLagMS))
+		}
+	}
+
+	// 恢复场景
+	if r.Recovery != nil {
+		rc := r.Recovery
+		b.WriteString("\n## 恢复场景（运行中杀掉 worker，等卡死检测放回队列后由重启的 worker 续跑）\n\n")
+		if !rc.KilledRunning {
+			fmt.Fprintf(&b, "场景未成立：%s\n", orDash(rc.Notes))
+		} else {
+			fmt.Fprintf(&b, "- 任务 %s（平台任务 %s），断言 %s\n", orDash(rc.TaskName), orDash(rc.TaskID), mark(rc.VerifyPassed))
+			fmt.Fprintf(&b, "- 杀掉 worker 到放回队列：%s\n", msDur(rc.RequeueMS))
+			fmt.Fprintf(&b, "- 放回队列到重新领取：%s\n", msDur(rc.ResumeMS))
+			fmt.Fprintf(&b, "- 杀掉 worker 到任务结束（恢复总耗时）：%s\n", msDur(rc.TotalMS))
+			fmt.Fprintf(&b, "- 最终状态：%s\n", orDash(rc.FinalStatus))
+			if rc.Notes != "" {
+				fmt.Fprintf(&b, "- 备注：%s\n", rc.Notes)
+			}
+		}
 	}
 
 	// 未通过任务的原因
@@ -225,4 +265,38 @@ func mark(ok bool) string {
 		return "✓"
 	}
 	return "✗"
+}
+
+// hasPlatformStats 表示报告里有没有平台链路指标可渲染。
+func (r runReport) hasPlatformStats() bool {
+	for _, t := range r.Tasks {
+		if t.Platform != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// msDur 把毫秒数排成时间；负值（缺数据）排成 —。
+func msDur(ms int64) string {
+	if ms < 0 {
+		return "—"
+	}
+	return (time.Duration(ms) * time.Millisecond).String()
+}
+
+// orDash 空串排成 —。
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+// lagCell 排计费滞后列：-1 表示没有产生模型请求或等待入账超时。
+func lagCell(ms int64) string {
+	if ms < 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%dms", ms)
 }

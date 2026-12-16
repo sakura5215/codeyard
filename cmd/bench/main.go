@@ -9,6 +9,10 @@
 // 对比两份报告（JSON）：
 //
 //	go run ./cmd/bench compare evals/results/base.json evals/results/new.json
+//
+// platform 模式（起三进程走完整链路，采集受理/排队/事件延迟/计费滞后与恢复场景）：
+//
+//	包装脚本（起 fakellm、装配环境变量再跑 bench）：bash scripts/bench-platform.sh
 package main
 
 import (
@@ -45,6 +49,12 @@ type benchConfig struct {
 	MaxTurns            int
 	MaxOutputTokens     int
 	MaxToolCallsPerTurn int
+
+	// platform 模式专用
+	BaseURL     string
+	BinDir      string
+	Parallel    int
+	RecoverTask string
 }
 
 func main() {
@@ -60,7 +70,7 @@ func main() {
 		llmURL   = flag.String("llm", "http://127.0.0.1:8001/v1", "推理服务地址")
 		sbx      = flag.String("sandbox", "docker", "沙箱后端：docker 或 local（local 无隔离，只限开发）")
 		image    = flag.String("sandbox-image", "codeyard-sandbox", "任务镜像（docker 后端）")
-		wsRoot   = flag.String("workspaces", "./data/bench", "工作区与临时夹具仓库的根目录")
+		wsRoot   = flag.String("workspaces", "./data/bench", "direct 模式：工作区与夹具仓库的根目录；platform 模式：必须与 worker 的 SANDBOX_ROOT 一致")
 		outDir   = flag.String("out", "evals/results", "报告与会话日志的输出目录")
 		perTask  = flag.Duration("timeout", 10*time.Minute, "单个任务的最长运行时间（task.json 里另有配置时以其为准）")
 		noComp   = flag.Bool("no-compaction", false, "关闭上下文压缩（对比实验：按期压缩与超窗补救一起关）")
@@ -71,6 +81,11 @@ func main() {
 		maxTurns = flag.Int("max-turns", 0, "轮数上限，0 用主循环默认值")
 		maxOut   = flag.Int("max-output-tokens", 0, "预估花费时假定的最大输出 token 数，0 用默认值")
 		maxCalls = flag.Int("max-tool-calls", 0, "一条回复最多保留的工具调用数，0 用默认值")
+
+		baseURL   = flag.String("base-url", "http://127.0.0.1:8080", "platform 模式：接入层地址")
+		binDir    = flag.String("bin-dir", "./bin", "platform 模式：gateway/worker/billing 可执行文件所在目录")
+		parallel  = flag.Int("parallel", 1, "platform 模式：并行提交的任务数")
+		recoverIn = flag.String("recover-task", "smoke-hello", "platform 模式：恢复场景用的任务名，空串关闭该场景")
 	)
 	flag.Parse()
 
@@ -80,6 +95,7 @@ func main() {
 		PerTaskTimeout: *perTask, NoCompaction: *noComp, SubAgents: *subagent, Keep: *keep,
 		Stamp:         time.Now().Format("20060102-150405"),
 		ContextWindow: *window, MaxTurns: *maxTurns, MaxOutputTokens: *maxOut, MaxToolCallsPerTurn: *maxCalls,
+		BaseURL: *baseURL, BinDir: *binDir, Parallel: *parallel, RecoverTask: *recoverIn,
 	}
 	cfgLabel := *label
 	if cfgLabel == "" {
@@ -101,18 +117,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 沙箱后端的工作区根目录：direct 模式自己管自己的（根目录下的 ws 子目录）；
+	// platform 模式必须与 worker 的 SANDBOX_ROOT 完全一致——断言要打开 worker 留下的那个工作区。
+	sandboxRoot := filepath.Join(cfg.Workspaces, "ws")
+	if cfg.Mode == "platform" {
+		sandboxRoot = cfg.Workspaces
+	}
 	var backend sandbox.Backend
 	switch cfg.SandboxMode {
 	case "docker":
-		if err := os.MkdirAll(filepath.Join(cfg.Workspaces, "ws"), 0o755); err != nil {
+		if err := os.MkdirAll(sandboxRoot, 0o755); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		backend = sandbox.NewDockerBackend(sandbox.DockerOptions{
-			Image: cfg.Image, WorkDir: filepath.Join(cfg.Workspaces, "ws"),
-		})
+		backend = sandbox.NewDockerBackend(sandbox.DockerOptions{Image: cfg.Image, WorkDir: sandboxRoot})
 	case "local":
-		backend = sandbox.NewLocalBackend(filepath.Join(cfg.Workspaces, "ws"))
+		backend = sandbox.NewLocalBackend(sandboxRoot)
 	default:
 		fmt.Fprintf(os.Stderr, "-sandbox 只能是 docker 或 local，实际是 %q\n", cfg.SandboxMode)
 		os.Exit(1)
@@ -121,8 +141,10 @@ func main() {
 	switch cfg.Mode {
 	case "direct":
 		runDirect(ctx, cfg, cfgLabel, tasks, backend, logger)
+	case "platform":
+		runPlatform(ctx, cfg, cfgLabel, tasks, backend, logger)
 	default:
-		fmt.Fprintf(os.Stderr, "-mode %q 尚未实现，当前只有 direct\n", cfg.Mode)
+		fmt.Fprintf(os.Stderr, "-mode %q 尚未实现，当前有 direct 和 platform\n", cfg.Mode)
 		os.Exit(1)
 	}
 }
