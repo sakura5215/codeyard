@@ -1,0 +1,6 @@
+{
+  "name": "cross-rename",
+  "category": "cross",
+  "instruction": "把 helper.py 里的函数 get_data 改名为 fetch_data，并同步更新所有调用它的地方（api.py 里就有）。改完后 get_data 这个名字不得再出现在任何 .py 文件里；`python3 api.py` 的输出必须与改前完全一致。",
+  "max_runtime_seconds": 600
+}

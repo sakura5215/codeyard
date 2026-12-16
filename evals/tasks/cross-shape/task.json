@@ -1,0 +1,6 @@
+{
+  "name": "cross-shape",
+  "category": "cross",
+  "instruction": "shapes.py 定义了 Circle 和 Square 两个图形类（各带 area()），main.py 打印它们的面积。做两个改动：① 在 shapes.py 里新增 Triangle 类：构造函数接收三条边 a、b、c，area() 用海伦公式计算面积；② 在 main.py 的输出里追加一行三角形(3, 4, 5) 的面积，格式与现有行一致（\"Triangle(3, 4, 5): <面积>\"）。现有两行的输出不得改变。",
+  "max_runtime_seconds": 600
+}

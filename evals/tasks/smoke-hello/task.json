@@ -1,0 +1,8 @@
+{
+  "name": "smoke-hello",
+  "category": "smoke",
+  "instruction": "Create hello.py that prints hello from codeyard, then check it.",
+  "max_runtime_seconds": 300,
+  "empty_workspace": true,
+  "notes": "与 fakellm 的 fake-coder 脚本吻合：假模型下必须通过，否则是评测链路的 bug。"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "write-calc",
+  "category": "write",
+  "instruction": "在这个仓库里实现 calc.py：函数 evaluate(expr)，计算形如 \"1 + 2 * 3\" 的整数四则表达式。规则：操作数是非负整数；运算符只有 + - * /，除法为整数除法（向零取整）；运算符优先级与常规数学一致（先乘除后加减）；token 之间用单个空格分隔。非法输入（操作数或运算符不满足规则、结构不完整）必须抛出 ValueError。写完后自己运行几组例子确认。",
+  "max_runtime_seconds": 600
+}

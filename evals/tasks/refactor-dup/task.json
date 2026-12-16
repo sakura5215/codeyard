@@ -1,0 +1,6 @@
+{
+  "name": "refactor-dup",
+  "category": "refactor",
+  "instruction": "utils.py 里 add_hello、add_hi、add_hey 三个函数逻辑重复（只差一个前缀）。把它们的共同逻辑抽成一个通用函数 add_prefix(s, prefix)，三个原函数保留原名、原签名和原行为，改为一行的薄包装。utils.py 之外的代码不存在，但外部使用者不应受影响。",
+  "max_runtime_seconds": 600
+}

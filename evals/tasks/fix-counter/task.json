@@ -1,0 +1,6 @@
+{
+  "name": "fix-counter",
+  "category": "fix",
+  "instruction": "counter.py 的 Counter.increment 调用时抛 UnboundLocalError（本地变量 n 未定义）。这是封装错误。修复后：increment(by=1) 应把当前计数加 by 并返回新的计数值；value() 返回当前计数。默认参数行为不变。",
+  "max_runtime_seconds": 600
+}

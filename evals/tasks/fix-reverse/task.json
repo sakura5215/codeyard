@@ -1,0 +1,6 @@
+{
+  "name": "fix-reverse",
+  "category": "fix",
+  "instruction": "words.py 的 reverse_words(sentence) 应当把句子按单词倒序：\"hello world\" 应返回 \"world hello\"，每个单词内部的字母顺序不变。现在它返回 \"dlrow olleh\"（把整个字符串倒了过来）。修复这个函数；函数签名和 docstring 里的契约不变。修完自己运行确认。",
+  "max_runtime_seconds": 600
+}

@@ -1,0 +1,6 @@
+{
+  "name": "write-stack",
+  "category": "write",
+  "instruction": "在这个仓库里实现 stack.py：一个栈类 Stack，支持 push(item)、pop()、peek()、size()、is_empty() 五个方法。pop 和 peek 在空栈上必须抛出 IndexError。写完后自己运行一遍确认行为正确。",
+  "max_runtime_seconds": 600
+}

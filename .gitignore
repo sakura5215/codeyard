@@ -10,3 +10,4 @@
 .env
 *.local.yaml
 /tmp/
+evals/results/

@@ -1,0 +1,6 @@
+{
+  "name": "refactor-extract",
+  "category": "refactor",
+  "instruction": "stats.py 的 process 一个函数包揽了三件事：解析文本、计算统计值、格式化输出。把它拆成三个函数 parse(text)、compute(nums)、format_result(stats)，process 改为依次调用这三步。每个函数职责单一，process 的对外行为（含命令行输出）完全不变。",
+  "max_runtime_seconds": 600
+}

@@ -1,0 +1,6 @@
+{
+  "name": "test-calc",
+  "category": "test",
+  "instruction": "calc2.py 的 evaluate(expr) 实现了从左到右的加减计算（token 用空格分隔的整数和 + 或 -，结构不完整或出现别的字符时抛 ValueError），但没有测试。为它补全单元测试，写到 tests/test_calc.py，用标准库 unittest。要求覆盖：纯加法、纯减法、加减混合、单个数字、非法输入抛 ValueError（至少两种不同的非法情形）。写完运行全部测试，确保通过。",
+  "max_runtime_seconds": 600
+}

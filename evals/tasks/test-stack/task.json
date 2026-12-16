@@ -1,0 +1,6 @@
+{
+  "name": "test-stack",
+  "category": "test",
+  "instruction": "stack.py 实现了 Stack（push/pop/peek/size/is_empty，空栈上 pop 和 peek 抛 IndexError），但没有任何测试。为它补全单元测试，写到 tests/test_stack.py，用标准库 unittest。要求覆盖：入栈出栈顺序、peek 不弹出、size 与 is_empty 的变化、空栈 pop 与空栈 peek 抛 IndexError。写完运行全部测试，确保通过。",
+  "max_runtime_seconds": 600
+}

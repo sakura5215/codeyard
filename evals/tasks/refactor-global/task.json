@@ -1,0 +1,6 @@
+{
+  "name": "refactor-global",
+  "category": "refactor",
+  "instruction": "report.py 依赖模块级全局变量传递状态。重构它：不允许再使用 global 关键字，状态通过参数传递（例如 load 返回数据、report 接收数据）；`python3 report.py` 的输出必须与重构前完全一致。",
+  "max_runtime_seconds": 600
+}

@@ -1,0 +1,6 @@
+{
+  "name": "fix-fizzbuzz",
+  "category": "fix",
+  "instruction": "fizzbuzz.py 应当打印 1 到 100（含）：3 的倍数打印 Fizz，5 的倍数打印 Buzz，15 的倍数打印 FizzBuzz，其余打印数字本身。现在 15 的倍数打印成了 Buzz。找出原因并修复；除这一处以外的行为必须保持不变。",
+  "max_runtime_seconds": 600
+}
