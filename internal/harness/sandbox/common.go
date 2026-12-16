@@ -69,6 +69,15 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 // headCommit 返回 dir 当前检出的版本号。没有任何提交时返回空串。
 func headCommit(ctx context.Context, dir string) (string, error) {
+	// 空仓库（git init 之后还没有任何提交）的 HEAD 不存在，rev-list --all 的输出为空：
+	// 按约定返回空串，不是错误（任务可以不带仓库地址，工作区就是一个空仓库）。
+	refs, err := runGit(ctx, dir, "rev-list", "-n", "1", "--all")
+	if err != nil {
+		return "", fmt.Errorf("sandbox: 读取代码版本: %w", err)
+	}
+	if strings.TrimSpace(refs) == "" {
+		return "", nil
+	}
 	out, err := runGit(ctx, dir, "rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("sandbox: 读取代码版本: %w", err)
