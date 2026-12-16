@@ -252,10 +252,12 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 		// 回复里的工具调用超过每轮上限时，只保留前一段：保留多了，这条回复本身就会把对话撑爆。
 		// 被截断的回复另有处理（下面的分支），不在这里改。
 		var note string
+		var badArgs map[string]bool
 		if reply.finish != llm.FinishLength {
 			t := r.trimToolCalls(reply.message.ToolCalls)
 			reply.message.ToolCalls = t.kept
 			note = t.notice()
+			badArgs = sanitizeArgs(reply.message.ToolCalls)
 		}
 		if err := r.recordReply(ctx, turn, reply); err != nil {
 			return r.finish(ctx, StatusFailed, "", err), nil
@@ -273,7 +275,7 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 			r.emit(ctx, events.TypeTurnCompleted, events.TurnCompletedPayload{Turn: turn})
 			return r.finish(ctx, StatusCompleted, reply.text, nil), nil
 		}
-		if err := r.runTools(ctx, ws, turn, reply.message.ToolCalls); err != nil {
+		if err := r.runTools(ctx, ws, turn, reply.message.ToolCalls, badArgs); err != nil {
 			return r.finish(ctx, StatusFailed, "", err), nil
 		}
 		// 说明放在工具结果之后：带着工具调用的助手消息后面必须紧跟每个调用的结果。
@@ -330,15 +332,10 @@ const maxTruncatedReplies = 3
 // 回复什么内容都没有（被截断得太早）时不记助手消息：对话里不能出现一条既没有文字、
 // 也没有工具调用的助手消息，推理服务会拒绝这样的请求。
 func (r *run) recordReply(ctx context.Context, turn int, reply reply) error {
-	if reply.finish == llm.FinishLength {
-		// 被截断的工具参数在日志和对话里都记成空参数（{}）：残缺的参数不是合法的 JSON，
-		// 记不进日志，有些推理服务下次收到它时也会拒绝整个请求。
-		for i := range reply.message.ToolCalls {
-			if !json.Valid(reply.message.ToolCalls[i].Args) {
-				reply.message.ToolCalls[i].Args = json.RawMessage("{}")
-			}
-		}
-	}
+	// 参数不是合法 JSON 的调用在这里统一改成空参数（{}）：残缺的参数记不进日志，
+	// 有些推理服务下次收到它时也会拒绝整个请求。被截断的回复由 rejectTruncated 全部跳过；
+	// 其余回复里残缺的调用已被 sanitizeArgs 标记，执行时单独说明；这里再扫一遍是兜底。
+	sanitizeArgs(reply.message.ToolCalls)
 	if reply.text != "" || len(reply.message.ToolCalls) > 0 {
 		var usagePtr *llm.Usage
 		if reply.usage.PromptTokens > 0 || reply.usage.CompletionTokens > 0 {
@@ -399,6 +396,45 @@ func (r *run) rejectTruncated(ctx context.Context, turn int, reply reply) error 
 		r.hist.Append(msg)
 		r.emit(ctx, events.TypeToolFinished, events.ToolFinishedPayload{Turn: turn, CallID: call.ID, Output: truncatedCallNote, Err: truncatedCallNote})
 	}
+	return nil
+}
+
+// badArgsCallNote 是参数残缺的工具调用没有得到执行时，写给模型的说明。
+const badArgsCallNote = "这次调用没有执行：参数不是合法的 JSON 对象，可能没有写完。请重新发起这个调用。"
+
+// sanitizeArgs 把参数不是合法 JSON 的工具调用就地改成空参数，并返回这些调用的 ID 集合。
+//
+// 模型输出的工具参数偶尔不是合法的 JSON：推理服务的解析器可能拼出半成品，小模型也可能自己写坏。
+// 残缺的参数记不进会话日志——序列化时就会失败，整个任务跟着失败。所以一律在进入日志之前换成空参数；
+// 没有被截断的回复里这样的调用不执行，给模型一条说明让它重新发起（见 rejectBadArgs）。
+func sanitizeArgs(calls []llm.ToolCall) map[string]bool {
+	var bad map[string]bool
+	for i := range calls {
+		if !json.Valid(calls[i].Args) {
+			if bad == nil {
+				bad = make(map[string]bool)
+			}
+			bad[calls[i].ID] = true
+			calls[i].Args = json.RawMessage("{}")
+		}
+	}
+	return bad
+}
+
+// rejectBadArgs 记一次没有执行的工具调用：参数残缺。回复本身已经由 recordReply 记进日志，
+// 参数在那里也被换成了空对象；这里补上"没有执行"的说明，让模型重新发起。
+func (r *run) rejectBadArgs(ctx context.Context, turn int, call llm.ToolCall) error {
+	r.emit(ctx, events.TypeToolCalled, events.ToolCalledPayload{Turn: turn, Call: call.ID, Name: call.Name, Args: call.Args})
+	msg := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: badArgsCallNote}
+	payload := session.ToolResultPayload{
+		CallID: call.ID, Name: call.Name, Output: badArgsCallNote, Err: badArgsCallNote, Skipped: true, Turn: turn,
+		Tokens: history.EstimateTokens([]llm.Message{msg}),
+	}
+	if _, err := r.append(ctx, session.KindToolResult, payload); err != nil {
+		return fmt.Errorf("loop: 写入会话日志: %w", err)
+	}
+	r.hist.Append(msg)
+	r.emit(ctx, events.TypeToolFinished, events.ToolFinishedPayload{Turn: turn, CallID: call.ID, Output: badArgsCallNote, Err: badArgsCallNote})
 	return nil
 }
 
@@ -662,9 +698,26 @@ func (r *run) recoverOverflow(ctx context.Context, turn int, cause error) (reply
 //
 // 返回的 error 表示日志写入失败。日志写不进去时这条结果也不交给模型：
 // 模型看到的内容必须都已经落盘，否则重启后重放不出同样的对话。
-func (r *run) runTools(ctx context.Context, ws sandbox.Workspace, turn int, calls []llm.ToolCall) error {
+func (r *run) runTools(ctx context.Context, ws sandbox.Workspace, turn int, calls []llm.ToolCall, badArgs map[string]bool) error {
+	// 参数残缺的调用不进执行器，每个给模型回一条说明，让它重新发起。
+	exec := calls
+	if len(badArgs) > 0 {
+		exec = make([]llm.ToolCall, 0, len(calls))
+		for _, call := range calls {
+			if badArgs[call.ID] {
+				if err := r.rejectBadArgs(ctx, turn, call); err != nil {
+					return err
+				}
+				continue
+			}
+			exec = append(exec, call)
+		}
+	}
+	if len(exec) == 0 {
+		return nil
+	}
 	var logErr error
-	r.exec.ExecuteEach(ctx, calls, r.toolset, ws, func(o tools.Outcome) {
+	r.exec.ExecuteEach(ctx, exec, r.toolset, ws, func(o tools.Outcome) {
 		msg := llm.Message{Role: llm.RoleTool, ToolCallID: o.Call.ID, Content: o.Output}
 		payload := session.ToolResultPayload{
 			CallID: o.Call.ID, Name: o.Call.Name, Output: o.Output, Err: errText(o.Err),
