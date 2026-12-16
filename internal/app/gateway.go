@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sakura5215/codeyard/internal/api"
+	"github.com/sakura5215/codeyard/internal/cache"
 	"github.com/sakura5215/codeyard/internal/grpcapi"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
@@ -40,7 +41,18 @@ func Gateway(ctx context.Context) error {
 		DefaultMaxRuntimeSec: envSeconds("DEFAULT_MAX_RUNTIME", 900),
 		AdminToken:           env("ADMIN_TOKEN", ""),
 		EventRetention:       24 * time.Hour,
+		RateLimitPerMinute:   envInt("RATE_LIMIT_PER_MINUTE", 600),
+		StreamsPerTenant:     envInt("STREAMS_PER_TENANT", 50),
 	}, log)
+
+	// 共享缓存层（R1–R4）：REDIS_ADDR 为空时整个缓存关闭，行为与不接 Redis 时相同。
+	// 连不上只记警告：限流放行、读缓存按未命中处理，靠熔断机制在 Redis 恢复后自动接上。
+	if rc := cache.New(env("REDIS_ADDR", ""), log); rc.Enabled() {
+		defer rc.Close()
+		_ = rc.Ping(ctx)
+		srv.UseCache(rc)
+		log.Info("Redis 缓存已启用", "addr", env("REDIS_ADDR", ""))
+	}
 
 	// 进度事件的实时转发：读消息队列，通知正在等待的连接。连不上消息队列不影响接口启动，
 	// 此时进度事件全部由数据库补发。

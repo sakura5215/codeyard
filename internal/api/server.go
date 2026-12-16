@@ -20,12 +20,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/sakura5215/codeyard/internal/cache"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
 )
@@ -42,6 +44,10 @@ type Config struct {
 	StaleQueuedAfter time.Duration
 	// EventRetention 是进度事件在数据库里的保留时间。
 	EventRetention time.Duration
+	// RateLimitPerMinute 是一个租户每分钟最多的接口请求数（Redis 限流，R1）。0 表示不限。
+	RateLimitPerMinute int
+	// StreamsPerTenant 是一个租户同时跟随的事件流数量上限（R1）。0 表示不限。
+	StreamsPerTenant int
 }
 
 func (c Config) withDefaults() Config {
@@ -53,6 +59,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.EventRetention <= 0 {
 		c.EventRetention = 24 * time.Hour
+	}
+	if c.RateLimitPerMinute <= 0 {
+		c.RateLimitPerMinute = 600
+	}
+	if c.StreamsPerTenant <= 0 {
+		c.StreamsPerTenant = 50
 	}
 	return c
 }
@@ -79,6 +91,9 @@ type Server struct {
 	hub   *hub
 	keys  *keyCache
 	admin string
+	// rc 是共用的 Redis 缓存（R1–R4）。为 nil 时（未配置 REDIS_ADDR）全部按未命中处理，
+	// 平台行为与不接 Redis 时相同。用 UseCache 注入，保持 New 的参数不变。
+	rc *cache.Cache
 }
 
 // New 创建接入层。
@@ -89,6 +104,14 @@ func New(st *store.Store, prod Publisher, cfg Config, log *slog.Logger) *Server 
 	cfg = cfg.withDefaults()
 	admin := strings.TrimSpace(cfg.AdminToken)
 	return &Server{st: st, prod: prod, cfg: cfg, log: log, hub: newHub(), keys: newKeyCache(10 * time.Second), admin: admin}
+}
+
+// UseCache 注入共享缓存层。必须在开始处理请求之前调用一次；不调用则缓存关闭。
+func (s *Server) UseCache(rc *cache.Cache) {
+	if rc == nil {
+		rc = cache.New("", s.log)
+	}
+	s.rc = rc
 }
 
 // Router 返回全部接口。
@@ -238,6 +261,14 @@ func newKeyCache(ttl time.Duration) *keyCache {
 	return &keyCache{ttl: ttl, keys: map[string]keyCacheEntry{}}
 }
 
+// drop 把一个密钥从进程内缓存里拿掉。吊销时对本副本立刻生效；
+// 别的副本靠 Redis 里的映射被删加上各自条目最多 10 秒的过期时间。
+func (k *keyCache) drop(hash string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.keys, hash)
+}
+
 func (k *keyCache) get(hash string) (store.ID, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -259,7 +290,11 @@ func (k *keyCache) put(hash string, tenant store.ID) {
 }
 
 // Authenticate 用密钥找到租户。两种传输都调用它，共用同一份缓存。
-// 密钥为空或者无效时返回 unauthorized。
+// 密钥为空或者无效时返回 unauthorized；请求超过每分钟上限时返回 rate_limited（R1）。
+//
+// 密钥的查找顺序是三级：进程内缓存（10 秒，挡住一个副本自己的高频请求）→ Redis（60 秒，
+// 多副本共享，所有副本加起来每分钟最多为一把密钥查一次数据库）→ 数据库。查数据库时
+// 顺带更新密钥的最近使用时间（只有真正查库的那一次会更新，频率天然被缓存压住）。
 func (s *Server) Authenticate(ctx context.Context, secret string) (store.ID, error) {
 	if secret == "" {
 		return "", ErrUnauthorized("缺少调用凭据：请带上 Bearer 密钥")
@@ -268,15 +303,23 @@ func (s *Server) Authenticate(ctx context.Context, secret string) (store.ID, err
 	hash := hex.EncodeToString(sum[:])
 	tenant, ok := s.keys.get(hash)
 	if !ok {
-		var err error
-		tenant, err = s.st.TenantForKey(ctx, secret)
-		if err != nil {
-			if errors.Is(err, store.ErrBadKey) {
-				return "", ErrUnauthorized("调用凭据无效")
+		if tenant, ok = s.rc.GetKeyTenant(ctx, hash); !ok {
+			var err error
+			tenant, err = s.st.TenantForKey(ctx, secret)
+			if err != nil {
+				if errors.Is(err, store.ErrBadKey) {
+					return "", ErrUnauthorized("调用凭据无效")
+				}
+				return "", InternalError(err)
 			}
-			return "", InternalError(err)
+			s.rc.PutKeyTenant(ctx, hash, tenant)
+			s.st.TouchAPIKey(ctx, secret)
 		}
 		s.keys.put(hash, tenant)
+	}
+	// 限流放在确认身份之后：拦的是已知的租户，不是随便一个来源。
+	if !s.rc.AllowRequest(ctx, string(tenant), s.cfg.RateLimitPerMinute, time.Minute) {
+		return "", ErrRateLimited("请求太频繁，一分钟最多 " + strconv.Itoa(s.cfg.RateLimitPerMinute) + " 次，稍后再试")
 	}
 	return tenant, nil
 }

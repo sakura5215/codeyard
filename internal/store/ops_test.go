@@ -38,17 +38,17 @@ func TestAPIKeys(t *testing.T) {
 		t.Fatalf("列出的密钥不对: %+v %v", keys, err)
 	}
 	// 别的租户不能吊销它。
-	if ok, _ := st.RevokeAPIKey(ctx, other.ID, k.ID); ok {
+	if _, ok, _ := st.RevokeAPIKey(ctx, other.ID, k.ID); ok {
 		t.Error("别的租户不应能吊销")
 	}
-	if ok, err := st.RevokeAPIKey(ctx, tenant.ID, k.ID); !ok || err != nil {
+	if _, ok, err := st.RevokeAPIKey(ctx, tenant.ID, k.ID); !ok || err != nil {
 		t.Fatalf("吊销应成功: %v %v", ok, err)
 	}
 	if _, err := st.TenantForKey(ctx, k.Secret); err != ErrBadKey {
 		t.Errorf("吊销后密钥应失效: %v", err)
 	}
 	// 吊销两次：第二次没有改动。
-	if ok, _ := st.RevokeAPIKey(ctx, tenant.ID, k.ID); ok {
+	if _, ok, _ := st.RevokeAPIKey(ctx, tenant.ID, k.ID); ok {
 		t.Error("重复吊销不应再生效")
 	}
 }

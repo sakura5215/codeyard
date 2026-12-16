@@ -30,6 +30,7 @@ var grpcCodes = map[string]codes.Code{
 	"inbox_full":         codes.Aborted,
 	"quota_below_used":   codes.FailedPrecondition,
 	"insufficient_quota": codes.ResourceExhausted,
+	"rate_limited":       codes.ResourceExhausted,
 	"internal":           codes.Internal,
 }
 

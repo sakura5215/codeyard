@@ -8,6 +8,7 @@ import (
 
 	"github.com/sakura5215/codeyard/internal/autoscaler"
 	"github.com/sakura5215/codeyard/internal/billing"
+	"github.com/sakura5215/codeyard/internal/cache"
 	"github.com/sakura5215/codeyard/internal/health"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
@@ -55,6 +56,13 @@ func Worker(ctx context.Context) error {
 		MaxAgentTurns:       envInt("MAX_AGENT_TURNS", 30),
 		AgentRuntime:        timeDuration("AGENT_RUNTIME_SECONDS", 900),
 	}, st, prod, backend, nil, log)
+	// 共享缓存层（R3 的余额读缓存、R2 的任务状态失效）：REDIS_ADDR 为空时关闭，行为不变。
+	if rc := cache.New(env("REDIS_ADDR", ""), log); rc.Enabled() {
+		defer rc.Close()
+		_ = rc.Ping(ctx)
+		w.UseCache(rc)
+		log.Info("Redis 缓存已启用", "addr", env("REDIS_ADDR", ""))
+	}
 	log.Info("worker 已启动", "concurrency", envInt("WORKER_CONCURRENCY", 4))
 	return w.Run(ctx)
 }

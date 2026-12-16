@@ -110,12 +110,21 @@ func (s *Store) ListAPIKeys(ctx context.Context, tenantID ID) ([]APIKey, error) 
 	return out, translate(rows.Err())
 }
 
-// RevokeAPIKey 吊销一把密钥。返回 false 表示密钥不存在或不属于这个租户。
-func (s *Store) RevokeAPIKey(ctx context.Context, tenantID, keyID ID) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET revoked = 1 WHERE id = ? AND tenant_id = ? AND revoked = 0`, keyID, tenantID)
+// RevokeAPIKey 吊销一把密钥，并返回它的哈希（调用方用它清除缓存条目）。
+// 返回 false 表示密钥不存在、已吊销或不属于这个租户。
+func (s *Store) RevokeAPIKey(ctx context.Context, tenantID, keyID ID) (string, bool, error) {
+	var hash string
+	if err := translate(s.db.QueryRowContext(ctx, `SELECT key_hash FROM api_keys WHERE id = ? AND tenant_id = ? AND revoked = 0`, keyID, tenantID).
+		Scan(&hash)); err != nil {
+		if IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET revoked = 1 WHERE id = ? AND tenant_id = ?`, keyID, tenantID)
 	if err != nil {
-		return false, translate(err)
+		return "", false, translate(err)
 	}
 	n, err := res.RowsAffected()
-	return n == 1, err
+	return hash, n == 1, err
 }

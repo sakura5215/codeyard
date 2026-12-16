@@ -59,7 +59,7 @@ load_image() {
 
 if [ "${1:-}" = "--load" ]; then
   echo "== loading images into the kind cluster =="
-  for image in codeyard-platform codeyard-sandbox apache/kafka:3.9.0 mysql:8.0; do
+  for image in codeyard-platform codeyard-sandbox apache/kafka:3.9.0 mysql:8.0 redis:7-alpine; do
     load_image "$image"
     cleanup_tar_dirs
   done

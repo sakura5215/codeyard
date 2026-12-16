@@ -235,6 +235,9 @@ func (s *taskSink) chargeLocked(kind queue.UsageKind, turn int, agent, name stri
 				s.log.Warn("额度已用尽，这次请求的花费没有扣完", "kind", kind, "turn", turn, "agent", agent, "credits", credits, "charged", charged)
 			}
 		}
+		// 余额变了（扣成功还是没扣成，账户的已用额度都可能动过）：让缓存副本失效（R3），
+		// 下一次额度检查读到的是刚扣完的余额。失效失败由 10 秒的过期时间兜底。
+		s.w.rc.ForgetAccount(context.Background(), s.task.TenantID)
 	}
 	// 用量明细照常入账：账本记录的是按单价算出的花费，和额度实际扣了多少无关。
 	s.w.publishUsage(s.task, kind, turn, agent, toLLMUsage(u))

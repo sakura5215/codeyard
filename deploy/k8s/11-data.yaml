@@ -186,3 +186,52 @@ spec:
       spec:
         accessModes: ["ReadWriteOnce"]
         resources: { requests: { storage: 10Gi } }
+---
+# 缓存：单节点 Redis。只放可丢的内容（限流计数、任务状态、密钥与余额、幂等快速路径），
+# 数据库才是最终依据；它坏了平台退回直查数据库，功能不受影响。数据不落盘，重启即清空。
+#
+# 生产环境换成托管的多节点 Redis，把 ConfigMap 里的 REDIS_ADDR 指过去。
+apiVersion: v1
+kind: Service
+metadata:
+  name: codeyard-redis
+  namespace: codeyard
+  labels: { app.kubernetes.io/name: codeyard-redis }
+spec:
+  selector: { app.kubernetes.io/name: codeyard-redis }
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codeyard-redis
+  namespace: codeyard
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: codeyard-redis }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: codeyard-redis }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["redis-server", "--save", "", "--appendonly", "no"]
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket: { port: 6379 }
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }

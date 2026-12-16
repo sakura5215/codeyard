@@ -5,13 +5,14 @@
 #
 # 按文件名前面的数字顺序执行：
 #   00  命名空间
-#   10  消息队列和数据库（单节点，只适合验证和小规模使用；生产环境换成集群外的服务，见下面的说明）
+#   10  消息队列、数据库和缓存（单节点，只适合验证和小规模使用；生产环境换成集群外的服务，见下面的说明）
 #   20  假推理服务（演示用，生产环境换成真实的推理服务地址）
 #   30  接入层、执行器、计费进程、自动扩缩
 #
 # 生产环境的差别：
-#   - 消息队列和数据库：不在集群里部署 10-*.yaml，把 ConfigMap 里的 MYSQL_DSN、KAFKA_BROKERS 指向
-#     集群外的服务，并把 KAFKA_REPLICATION_FACTOR 设为 3。
+#   - 消息队列、数据库和缓存：不在集群里部署 10-*.yaml，把 ConfigMap 里的 MYSQL_DSN、KAFKA_BROKERS 指向
+#     集群外的服务，并把 KAFKA_REPLICATION_FACTOR 设为 3；REDIS_ADDR 指向集群外的 Redis，
+#     或者留空关闭缓存层（平台退回全部直查数据库，功能不受影响）。
 #   - 存储：任务工作区在存储卷上（每个会话一块）。存储卷用的是集群默认的存储类型；
 #     要指定时设 ConfigMap 里的 SANDBOX_STORAGE_CLASS（存储类型需要支持"一个节点读写"，即 ReadWriteOnce）。
 #   - 对外服务：接入层通过 Service codeyard-gateway 提供 HTTP（8080）和 gRPC（8081）；

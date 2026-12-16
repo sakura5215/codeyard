@@ -3,7 +3,7 @@
 # submit one task, and print everything that happens to it.
 #
 # Usage: bash scripts/e2e.sh
-# Requires: Docker dependencies from `make dev-up` (MySQL on 3307, Kafka on 9092), curl, go.
+# Requires: Docker dependencies from `make dev-up` (MySQL on 3307, Kafka on 9092, Redis on 6379), curl, go.
 # The model's commands run inside task containers by default (image SANDBOX_IMAGE, default
 # codeyard-sandbox; it is built from deploy/sandbox if missing). SANDBOX=local runs them on the
 # host instead, without isolation.
@@ -23,6 +23,8 @@ export GRPC_ADDR="${GRPC_ADDR:-127.0.0.1:8081}"
 
 export MYSQL_DSN='root:sakura@tcp(127.0.0.1:3307)/codeyard?parseTime=true&charset=utf8mb4&loc=Local'
 export KAFKA_BROKERS=127.0.0.1:9092
+# 共享缓存层（限流、任务状态、密钥与余额、幂等快速路径）。留空或不设 REDIS_ADDR 时整个缓存关闭。
+export REDIS_ADDR="${REDIS_ADDR:-127.0.0.1:6379}"
 export GATEWAY_ADDR=127.0.0.1:8080
 # Against a platform that is already running elsewhere this is its gRPC address.
 export GRPC_ADDR="${GRPC_ADDR:-127.0.0.1:8081}"
@@ -30,7 +32,8 @@ export GRPC_ADDR="${GRPC_ADDR:-127.0.0.1:8081}"
 export ADMIN_TOKEN="${ADMIN_TOKEN:-dev-admin}"
 export DEFAULT_MODEL=fake-coder
 export DEFAULT_MAX_RUNTIME=120
-export LLM_BASE_URL=http://127.0.0.1:8001/v1
+LLM_PORT="${LLM_PORT:-8001}"
+export LLM_BASE_URL=http://127.0.0.1:$LLM_PORT/v1
 # SANDBOX=docker (default): the model's commands run in containers (no network, no capabilities,
 # a process limit). SANDBOX=local runs them on this host without isolation.
 export SANDBOX="${SANDBOX:-docker}"
@@ -69,7 +72,7 @@ echo "== build done, starting processes (logs in data/logs) =="
 echo "commands run: $([ "$SANDBOX" = docker ] && echo "inside task containers ($SANDBOX_IMAGE)" || echo "on this host, without isolation")"
 # The fake model pauses before every streamed chunk (-slow), so one turn takes a few seconds.
 # That leaves time to send a message while a task is still running (step 9).
-./bin/fakellm -port 8001 -slow 700ms > data/logs/fakellm.log 2>&1 & pids+=($!)
+./bin/fakellm -port $LLM_PORT -slow 700ms > data/logs/fakellm.log 2>&1 & pids+=($!)
 ./bin/billing > data/logs/billing.log 2>&1 & pids+=($!)
 ./bin/worker > data/logs/worker.log 2>&1 & pids+=($!)
 ./bin/gateway > data/logs/gateway.log 2>&1 & pids+=($!)
@@ -111,7 +114,7 @@ key=$(echo "$tenant" | sed -E 's/.*"secret":"([^"]+)".*/\1/')
 echo "== 3. submit a task =="
 submitted=$(curl -sf -X POST "$BASE_URL"/v1/tasks \
   -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
-  -d "{\"idempotency_key\":\"$run_id\",\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
 echo "$submitted"
 task=$(echo "$submitted" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 
@@ -121,6 +124,21 @@ curl -sN --max-time 25 ""$BASE_URL"/v1/tasks/$task/events" -H "Authorization: Be
 echo "== 5. final task record =="
 curl -sf ""$BASE_URL"/v1/tasks/$task" -H "Authorization: Bearer $key"
 echo
+
+# 重复提交同一个幂等键：第二次不再进数据库（Redis 里的幂等快速路径直接返回第一次创建的任务），
+# 接口返回 200 而不是 201，任务编号和第一次相同。
+echo "== 5b. resubmit with the same idempotency key (served from the cache) =="
+resubmit_code=$(curl -s -o data/logs/resubmit.json -w '%{http_code}' -X POST "$BASE_URL"/v1/tasks \
+  -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+resubmit_task=$(sed -E 's/.*"id":"([^"]+)".*/\1/' data/logs/resubmit.json)
+echo "second submit: HTTP $resubmit_code, task $(cat data/logs/resubmit.json | head -c 120)..."
+if [ "$resubmit_code" = 200 ] && [ "$resubmit_task" = "$task" ]; then
+  echo "replayed from cache: ok (same task id, no new row)"
+else
+  echo "WARNING: expected HTTP 200 and the same task id"
+fi
+
 # The ledger is written by the billing process as usage events arrive; give it a moment.
 sleep 3
 echo "== 6. usage ledger (one row per model request) and account (charged per request) =="
@@ -132,7 +150,7 @@ echo
 echo "== 7. a tenant whose quota runs out mid-task: the task stops instead of going negative =="
 submit() {
   curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
-    -d "{\"idempotency_key\":\"$1\",\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+    -d "{\"tasks\":[{\"idempotency_key\":\"$1\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
     | sed -E 's/.*"id":"([^"]+)".*/\1/'
 }
 new_tenant() {
@@ -219,7 +237,7 @@ echo "(the fake model restates the message in its final answer; see user_message
 # submit_model submits a task that runs with a model other than the default one (the batch's model field).
 submit_model() {
   curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $2" -H 'Content-Type: application/json' \
-    -d "{\"idempotency_key\":\"$1\",\"batch\":{\"model\":\"$3\"},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+    -d "{\"tasks\":[{\"idempotency_key\":\"$1\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}],\"batch\":{\"model\":\"$3\"}}" \
     | sed -E 's/.*"id":"([^"]+)".*/\1/'
 }
 
@@ -290,7 +308,7 @@ echo "$(grep -o '"agent":"[^"]*"' data/logs/agents-usage.json | cut -d'"' -f4 | 
 echo "charges by sub-agents (credits_charged progress events that carry a source): $(curl -sf --max-time 10 "$BASE_URL/v1/tasks/$agent_task/events?after=0" -H "Authorization: Bearer $key" | grep -c 'credits_charged.*"agent":"a' || true) (one per model request made by a sub-agent)"
 echo "A batch can turn sub-agents off: the model is then not even shown the tools for spawning them."
 solo=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
-  -d "{\"idempotency_key\":\"$run_id-solo\",\"batch\":{\"allow_subagents\":false},\"tasks\":[{\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}")
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id-solo\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}],\"batch\":{\"allow_subagents\":false}}")
 solo_task=$(echo "$solo" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 wait_done "$solo_task" "$key"
 solo_batch=$(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"batch_id":"[^"]*"' | cut -d'"' -f4)

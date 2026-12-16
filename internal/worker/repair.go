@@ -94,6 +94,8 @@ func (w *Worker) requeueStuck(ctx context.Context) {
 		w.log.WarnContext(ctx, "有任务因 worker 失联且重试次数用完而被标为失败", "count", failed)
 	}
 	for _, id := range requeued {
+		// 任务回到排队中或变成失败：让接入层缓存的旧状态失效（R2）。
+		w.rc.ForgetTask(ctx, id)
 		task, err := w.st.GetTask(ctx, id)
 		if err != nil {
 			w.log.ErrorContext(ctx, "读取被放回队列的任务失败", "task", id, "err", err)

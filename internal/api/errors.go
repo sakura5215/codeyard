@@ -78,6 +78,12 @@ func ErrInsufficientQuota(message string) *Error {
 	return &Error{Code: "insufficient_quota", Message: message, Status: http.StatusPaymentRequired}
 }
 
+// ErrRateLimited 表示租户的请求超过了每分钟上限（Redis 限流，R1）。
+// Redis 不可用时放行，不因为限流组件故障拒绝正常请求。
+func ErrRateLimited(message string) *Error {
+	return &Error{Code: "rate_limited", Message: message, Status: http.StatusTooManyRequests}
+}
+
 // InternalError 把内部错误包成返回给调用方的错误。原因只进日志。
 // 不是接口错误的错误（比如存储层直接返回的错误）也用它包起来。
 func InternalError(err error) *Error {

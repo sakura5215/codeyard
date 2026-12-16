@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sakura5215/codeyard/internal/cache"
 	"github.com/sakura5215/codeyard/internal/events"
 	"github.com/sakura5215/codeyard/internal/harness/loop"
 	"github.com/sakura5215/codeyard/internal/harness/sandbox"
@@ -124,8 +125,19 @@ type Worker struct {
 	log      *slog.Logger
 	// prices 缓存模型单价，请求前的额度检查和请求后的扣减共用它。
 	prices *store.PriceCache
+	// rc 是共用的 Redis 缓存（R1–R4 的读侧）：余额读缓存、任务状态变更后失效。
+	// 为 nil 时全部按未命中处理，行为与不接 Redis 时相同。
+	rc *cache.Cache
 
 	wg sync.WaitGroup
+}
+
+// UseCache 注入共享缓存层。必须在 Run 之前调用一次。
+func (w *Worker) UseCache(rc *cache.Cache) {
+	if rc == nil {
+		rc = cache.New("", w.log)
+	}
+	w.rc = rc
 }
 
 // New 创建 worker。
@@ -147,6 +159,10 @@ func New(cfg Config, st *store.Store, prod *queue.Producer, backend sandbox.Back
 // 输入的 token 数在请求之前是未知的，只能按对话内容估算；输出按配置的上限估算。
 // 预估偏大时任务可能比"刚好用完"早一点停下，这是为了不发出租户付不起的请求。
 // 读不到单价或账户时不知道要花多少，不拦这次请求：用量入账后仍按实际花费扣减。
+//
+// 余额的读走 Redis 短期缓存（R3，10 秒）：多智能体时主智能体和几个子智能体一轮里
+// 会读好几次。读到最多 10 秒前的余额是可接受的——扣减在数据库里把已用额度封顶，
+// 可用额度不会是负数；每次扣减之后缓存都会失效（见 sink.go 的 chargeLocked）。
 func (w *Worker) checkBudget(ctx context.Context, task store.Task, est loop.Estimate) error {
 	price, found, err := w.prices.Get(ctx, w.st, task.Model)
 	if err != nil {
@@ -157,10 +173,14 @@ func (w *Worker) checkBudget(ctx context.Context, task store.Task, est loop.Esti
 		return nil
 	}
 	cost := price.Cost(store.Usage{PromptTokens: int64(est.PromptTokens), CompletionTokens: int64(est.OutputTokens)})
-	acc, err := w.st.Account(ctx, task.TenantID)
-	if err != nil {
-		w.log.ErrorContext(ctx, "读取额度账户失败，无法检查额度", "task", task.ID, "err", err)
-		return nil
+	acc, found := w.rc.GetAccount(ctx, task.TenantID)
+	if !found {
+		acc, err = w.st.Account(ctx, task.TenantID)
+		if err != nil {
+			w.log.ErrorContext(ctx, "读取额度账户失败，无法检查额度", "task", task.ID, "err", err)
+			return nil
+		}
+		w.rc.PutAccount(ctx, acc)
 	}
 	if acc.Available < cost {
 		return fmt.Errorf("%w：这次请求预计花费 %d 积分，剩余 %d 积分", loop.ErrQuotaExhausted, cost, acc.Available)
@@ -226,6 +246,8 @@ func (w *Worker) handle(ctx context.Context, m queue.Message) error {
 		w.log.InfoContext(ctx, "任务不需要执行，已跳过", "task", msg.TaskID, "status", task.Status, "worker", task.WorkerID)
 		return nil
 	}
+	// 状态从排队中变成运行中：让接入层缓存的旧状态失效（R2）。
+	w.rc.ForgetTask(ctx, task.ID)
 	w.log.InfoContext(ctx, "已领取任务", "task", task.ID, "attempt", task.Attempts, "instruction", brief(task.Instruction))
 
 	// 任务在自己的上下文里运行，不跟随 worker 的停止而中断：中断一个执行到一半的任务再把它
@@ -257,6 +279,8 @@ func (w *Worker) run(ctx context.Context, task store.Task) {
 		w.log.WarnContext(ctx, "任务已不归本 worker，本次结果不写入", "task", task.ID, "status", finish.Status)
 		return
 	}
+	// 任务结束了：让接入层缓存的旧状态失效（R2）。
+	w.rc.ForgetTask(ctx, task.ID)
 	w.log.InfoContext(ctx, "任务结束", "task", task.ID, "status", finish.Status, "turns", finish.Result.(runResult).Turns,
 		"prompt_tokens", finish.Usage.PromptTokens, "completion_tokens", finish.Usage.CompletionTokens, "took", time.Since(started))
 	// 任务先结束了，而用户在它运行期间发的消息到得比它最后一次读取晚：这些消息还在排队，

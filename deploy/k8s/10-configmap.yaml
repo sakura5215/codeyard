@@ -13,6 +13,9 @@ data:
   KAFKA_BROKERS: "codeyard-kafka:9092"
   # 单节点的消息队列只存一份。生产环境有多个节点时设为 3。
   KAFKA_REPLICATION_FACTOR: "1"
+  # 共享缓存（限流、任务状态、密钥与余额、幂等快速路径）。数据库仍是最终依据；
+  # Redis 停掉时平台退回全部直查数据库，功能不受影响。留空则整个缓存关闭。
+  REDIS_ADDR: "codeyard-redis:6379"
 
   # 演示用：假推理服务。生产环境换成真实的地址（例如 http://vllm.default:8000/v1）。
   LLM_BASE_URL: "http://codeyard-fakellm:8001/v1"

@@ -170,6 +170,8 @@ func (s *Server) SetQuota(ctx context.Context, tenantID store.ID, quotaLimit int
 		}
 		return 0, InternalError(err)
 	}
+	// 额度上限变了，让账户的缓存副本失效（R3）。
+	s.rc.ForgetAccount(ctx, tenantID)
 	return quotaLimit, nil
 }
 
@@ -203,15 +205,18 @@ func (s *Server) ListKeys(ctx context.Context, tenantID store.ID) ([]KeyView, er
 	return out, nil
 }
 
-// RevokeKey 吊销一把密钥。吊销最多延迟缓存有效期（10 秒）生效。
+// RevokeKey 吊销一把密钥。吊销先写数据库，再删 Redis 里的密钥映射（R3）；
+// 各进程内的 10 秒缓存到期之后对全平台生效。
 func (s *Server) RevokeKey(ctx context.Context, tenantID, keyID store.ID) error {
-	ok, err := s.st.RevokeAPIKey(ctx, tenantID, keyID)
+	hash, ok, err := s.st.RevokeAPIKey(ctx, tenantID, keyID)
 	if err != nil {
 		return InternalError(err)
 	}
 	if !ok {
 		return ErrNotFound("密钥不存在或已经吊销")
 	}
+	s.keys.drop(hash)
+	s.rc.ForgetKey(ctx, hash)
 	return nil
 }
 

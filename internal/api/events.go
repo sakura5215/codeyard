@@ -111,6 +111,12 @@ func (s *Server) FollowEvents(ctx context.Context, taskID store.ID, after int, o
 	if err != nil {
 		return InternalError(err)
 	}
+	// 同一租户同时跟随的事件流有上限（R1）：接入层有多个副本，计数放在 Redis 里全平台共见。
+	// Redis 不可用时放行；计数靠每 5 分钟过期的键兜底，进程崩溃漏掉的"退出"最多让计数偏大一小段时间。
+	if !s.rc.StreamEnter(ctx, string(t.TenantID), s.cfg.StreamsPerTenant) {
+		return ErrRateLimited("同时跟随的进度事件流太多，先断开一些再试")
+	}
+	defer s.rc.StreamExit(ctx, string(t.TenantID))
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var idle <-chan time.Time
