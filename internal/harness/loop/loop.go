@@ -105,6 +105,9 @@ type Config struct {
 	MaxAgentTurns int
 	// AgentRuntime 是每个子智能体做一次任务的最长时间，0 表示 15 分钟。
 	AgentRuntime time.Duration
+	// DisableCompaction 关闭上下文压缩：按期压缩不再触发，超窗后的补救压缩也不做（超窗即失败）。
+	// 评测用（对比压缩开与关的效果），正常运行不要设置。
+	DisableCompaction bool
 }
 
 func (c Config) withDefaults() Config {

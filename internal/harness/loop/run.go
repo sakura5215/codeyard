@@ -211,7 +211,7 @@ func (r *run) loop(ctx context.Context, ws sandbox.Workspace) (RunResult, error)
 			}
 		}
 
-		if r.hist.ShouldCompact() {
+		if !r.h.cfg.DisableCompaction && r.hist.ShouldCompact() {
 			if err := r.compact(ctx, false); err != nil {
 				if errors.Is(err, ErrQuotaExhausted) {
 					return r.finish(ctx, StatusQuotaExhausted, "", err), nil
@@ -636,6 +636,10 @@ func (r *run) sample(ctx context.Context, turn int) (reply, error) {
 // 推理服务会拒绝请求。这里压缩一次作为补救。只重试一次：压缩之后还放不下，
 // 说明放不下的就是最后这几条消息，再压缩也无济于事，返回错误让任务以失败结束。
 func (r *run) recoverOverflow(ctx context.Context, turn int, cause error) (reply, error) {
+	// 压缩被关闭时（评测对比用），超窗没有补救，直接失败。
+	if r.h.cfg.DisableCompaction {
+		return reply{}, fmt.Errorf("loop: 第 %d 轮的对话超出了模型的上下文窗口（压缩已关闭）: %w", turn, cause)
+	}
 	r.h.opts.Logger.WarnContext(ctx, "对话超出了模型的上下文窗口，压缩后重试这一轮的请求",
 		"task", r.taskID, "turn", turn, "err", cause)
 	if err := r.compact(ctx, true); err != nil {
