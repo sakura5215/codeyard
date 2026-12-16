@@ -55,6 +55,8 @@ func Worker(ctx context.Context) error {
 		MaxConcurrentAgents: envInt("MAX_CONCURRENT_AGENTS", 4),
 		MaxAgentTurns:       envInt("MAX_AGENT_TURNS", 30),
 		AgentRuntime:        timeDuration("AGENT_RUNTIME_SECONDS", 900),
+		// 运行中的任务多久没有更新就认为执行器失联（默认 90 秒）。评测的恢复场景用它缩短等待。
+		StuckAfter: timeDuration("WORKER_STUCK_AFTER", 90),
 	}, st, prod, backend, nil, log)
 	// 共享缓存层（R3 的余额读缓存、R2 的任务状态失效）：REDIS_ADDR 为空时关闭，行为不变。
 	if rc := cache.New(env("REDIS_ADDR", ""), log); rc.Enabled() {
