@@ -93,7 +93,10 @@ type Config struct {
 	Toolset string
 	// SystemPrompt 为空时使用默认的系统提示词。
 	SystemPrompt string
-	Temperature  float64
+	// Skills 是注入这次运行的可复用技能（RSI 记忆+技能层，可为空）。
+	// 索引（名字+一句话说明）进系统提示词，正文由模型经 skill_read 工具按需读取（渐进披露）。
+	Skills []tools.Skill
+	Temperature float64
 	// MaxToolOutput
 	MaxToolOutput int
 	// MaxToolCallsPerTurn 是模型一条回复里最多保留并执行多少个工具调用（取前几个），0 表示 16。

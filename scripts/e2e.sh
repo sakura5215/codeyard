@@ -337,6 +337,30 @@ echo "branches now in the origin repository: $(git -C "$origin_dir" for-each-ref
 echo "hello.py as delivered (cloned from the delivery branch):"
 git clone -q --branch "codeyard/deliver-$deliver_task" "$origin_dir" data/e2e-verify && cat data/e2e-verify/hello.py || echo "(clone failed)"
 
+echo "== 15. RSI: finished tasks distill their approach into skills; after promotion, similar tasks reuse them =="
+# Every task that succeeds leaves behind a skill draft (candidate), distilled by an independent
+# reflection call that reads the task's execution trace. The draft goes nowhere until a human
+# promotes it; only active skills are retrieved and injected into similar tasks.
+rsi_task=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id-rsi\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+  | sed -E 's/.*"id":"([^"]+)".*/\1/')
+wait_done "$rsi_task" "$key"
+echo "distillation record in the task's result (status, skill name):"
+curl -sf "$BASE_URL/v1/tasks/$rsi_task" -H "Authorization: Bearer $key" | grep -o '"rsi":{[^}]*}' || echo "(missing)"
+skill_id=$(curl -sf "$BASE_URL/v1/skills?status=candidate" -H "Authorization: Bearer $key" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+echo "the skill draft distilled from the task:"
+curl -sf "$BASE_URL/v1/skills/$skill_id" -H "Authorization: Bearer $key" | grep -o '"name":"[^"]*"\|"status":"[^"]*"'
+echo "promoting it (the human gate: only promoted skills get injected):"
+curl -sf -X POST "$BASE_URL/v1/skills/$skill_id/promote" -H "Authorization: Bearer $key" | grep -o '"status":"[^"]*"'
+# A similar task now retrieves the skill (index into the system prompt, full text via skill_read)
+# and records its use.
+rsi_task2=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id-rsi2\",\"instruction\":\"Create a file with a greeting, then verify it.\"}]}" \
+  | sed -E 's/.*"id":"([^"]+)".*/\1/')
+wait_done "$rsi_task2" "$key"
+echo "the skill after the similar task reused it (name, status, use_count):"
+curl -sf "$BASE_URL/v1/skills/$skill_id" -H "Authorization: Bearer $key" | grep -o '"name":"[^"]*"\|"status":"[^"]*"\|"use_count":[0-9]*'
+
 if [ -z "$E2E_MANAGED" ]; then
   echo "== message flow (what travelled through Kafka, in arrival order) =="
   cat data/logs/flow.log

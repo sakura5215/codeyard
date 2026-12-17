@@ -61,7 +61,8 @@ func TestTaskDeliverEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, tasks, err := st.CreateBatchWithTasks(ctx, store.Batch{TenantID: tenant.ID, Instruction: "改 f.txt", Model: "scripted", MaxRuntimeSeconds: 60},
-		[]store.TaskInput{{RepoURL: origin, BaseBranch: "main"}})
+		// RSI 关掉：这里只测交付链的事件顺序。
+		[]store.TaskInput{{RepoURL: origin, BaseBranch: "main", RSI: &testRSIOff}})
 	if err != nil {
 		t.Fatal(err)
 	}

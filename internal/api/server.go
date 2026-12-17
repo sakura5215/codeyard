@@ -133,6 +133,13 @@ func (s *Server) Router() *gin.Engine {
 	// 接着上一次的结果继续：路径里的任务是会话里的任意一个任务。
 	v1.POST("/tasks/:id/continue", s.continueTask)
 	v1.GET("/sessions/:id", s.getSession)
+	// RSI 技能库：列表与晋升门的人审入口。
+	v1.GET("/skills", s.listSkills)
+	v1.GET("/skills/:id", s.getSkill)
+	v1.POST("/skills/:id/promote", s.skillAction(store.SkillActive))
+	v1.POST("/skills/:id/reject", s.skillAction(store.SkillRejected))
+	v1.POST("/skills/:id/archive", s.skillAction(store.SkillArchived))
+	v1.POST("/skills/:id/restore", s.skillAction(store.SkillActive))
 	v1.GET("/batches", s.listBatches)
 	v1.GET("/batches/:id", s.getBatch)
 	if s.admin != "" {

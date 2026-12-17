@@ -79,6 +79,8 @@ type Task struct {
 	Model             string
 	// Deliver 为 true 表示任务成功结束后由平台推送交付分支并创建合并请求。
 	Deliver bool
+	// RSI 为 true 表示任务成功结束后由独立反思调用把解法提炼成技能（candidate）。
+	RSI bool
 	Result  string // 结果 JSON 文本
 	LastError string
 	Usage     Usage
@@ -101,6 +103,8 @@ type TaskInput struct {
 	SessionID ID
 	// Deliver 为空表示默认交付（推送交付分支并创建合并请求）；为 false 表示这次只改文件不交付。
 	Deliver *bool
+	// RSI 为空表示默认提炼（成功后反思总结成技能）；为 false 表示这次不提炼。
+	RSI *bool
 }
 
 // CreateBatchWithTasks 在同一个事务里新建批次和它的任务，任务状态为排队中。
@@ -135,6 +139,7 @@ func (s *Store) CreateBatchWithTasks(ctx context.Context, b Batch, inputs []Task
 			RepoURL: in.RepoURL, BaseBranch: in.BaseBranch, Instruction: instruction,
 			Status: StatusQueued, MaxRuntimeSeconds: b.MaxRuntimeSeconds, Model: b.Model,
 			Deliver: in.Deliver == nil || *in.Deliver,
+			RSI:     in.RSI == nil || *in.RSI,
 			CreatedAt: now, UpdatedAt: now, SessionID: id,
 		})
 	}
@@ -165,8 +170,8 @@ func (s *Store) insertBatchTasksTx(ctx context.Context, tx *sql.Tx, b Batch, tas
 		return translate(err)
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO tasks (id, tenant_id, batch_id, session_id, idempotency_key, repo_url, base_branch, instruction,
-		status, worker_id, cancel_requested, attempts, max_runtime_seconds, model, deliver, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', 0, 0, ?, ?, ?, ?, ?)`)
+		status, worker_id, cancel_requested, attempts, max_runtime_seconds, model, deliver, rsi, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '', 0, 0, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return translate(err)
 	}
@@ -177,7 +182,7 @@ func (s *Store) insertBatchTasksTx(ctx context.Context, tx *sql.Tx, b Batch, tas
 			key = t.IdempotencyKey
 		}
 		if _, err := stmt.ExecContext(ctx, t.ID, t.TenantID, t.BatchID, t.SessionID, key, t.RepoURL, t.BaseBranch, t.Instruction,
-			t.MaxRuntimeSeconds, t.Model, t.Deliver, now, now); err != nil {
+			t.MaxRuntimeSeconds, t.Model, t.Deliver, t.RSI, now, now); err != nil {
 			return translate(err)
 		}
 	}
@@ -188,7 +193,7 @@ func (s *Store) insertBatchTasksTx(ctx context.Context, tx *sql.Tx, b Batch, tas
 const sessionColumn = `COALESCE(NULLIF(session_id, ''), id)`
 
 const taskColumns = `id, ` + sessionColumn + `, tenant_id, batch_id, COALESCE(idempotency_key, ''), repo_url, base_branch, instruction, status, worker_id,
-	cancel_requested, attempts, max_runtime_seconds, model, deliver, COALESCE(result, ''), COALESCE(last_error, ''),
+	cancel_requested, attempts, max_runtime_seconds, model, deliver, rsi, COALESCE(result, ''), COALESCE(last_error, ''),
 	prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
 	created_at, started_at, finished_at, updated_at`
 
@@ -196,10 +201,10 @@ const taskColumns = `id, ` + sessionColumn + `, tenant_id, batch_id, COALESCE(id
 func scanTask(sc interface{ Scan(dest ...any) error }) (Task, error) {
 	var t Task
 	var status string
-	var cancel, deliver int
+	var cancel, deliver, rsi int
 	var started, finished sql.NullTime
 	err := sc.Scan(&t.ID, &t.SessionID, &t.TenantID, &t.BatchID, &t.IdempotencyKey, &t.RepoURL, &t.BaseBranch, &t.Instruction, &status, &t.WorkerID,
-		&cancel, &t.Attempts, &t.MaxRuntimeSeconds, &t.Model, &deliver, &t.Result, &t.LastError,
+		&cancel, &t.Attempts, &t.MaxRuntimeSeconds, &t.Model, &deliver, &rsi, &t.Result, &t.LastError,
 		&t.Usage.PromptTokens, &t.Usage.CompletionTokens, &t.Usage.CachedTokens, &t.Usage.ReasoningTokens,
 		&t.CreatedAt, &started, &finished, &t.UpdatedAt)
 	if err != nil {
@@ -208,6 +213,7 @@ func scanTask(sc interface{ Scan(dest ...any) error }) (Task, error) {
 	t.Status = TaskStatus(status)
 	t.CancelRequested = cancel != 0
 	t.Deliver = deliver != 0
+	t.RSI = rsi != 0
 	if started.Valid {
 		st := started.Time
 		t.StartedAt = &st

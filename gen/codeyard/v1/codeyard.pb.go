@@ -220,7 +220,9 @@ type SubmitTaskInput struct {
 	// 为空时使用批次共用的指令。
 	Instruction string `protobuf:"bytes,4,opt,name=instruction,proto3" json:"instruction,omitempty"`
 	// 是否在任务成功结束后交付（推送交付分支并创建合并请求）。省略时为交付。
-	Deliver       *bool `protobuf:"varint,5,opt,name=deliver,proto3,oneof" json:"deliver,omitempty"`
+	Deliver *bool `protobuf:"varint,5,opt,name=deliver,proto3,oneof" json:"deliver,omitempty"`
+	// 是否在任务成功结束后提炼技能（RSI 记忆+技能层）。省略时为提炼。
+	Rsi           *bool `protobuf:"varint,6,opt,name=rsi,proto3,oneof" json:"rsi,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -286,6 +288,13 @@ func (x *SubmitTaskInput) GetInstruction() string {
 func (x *SubmitTaskInput) GetDeliver() bool {
 	if x != nil && x.Deliver != nil {
 		return *x.Deliver
+	}
+	return false
+}
+
+func (x *SubmitTaskInput) GetRsi() bool {
+	if x != nil && x.Rsi != nil {
+		return *x.Rsi
 	}
 	return false
 }
@@ -1323,16 +1332,18 @@ const file_codeyard_v1_codeyard_proto_rawDesc = "" +
 	"\rsandbox_image\x18\x03 \x01(\tR\fsandboxImage\x12.\n" +
 	"\x13max_runtime_seconds\x18\x04 \x01(\x05R\x11maxRuntimeSeconds\x12,\n" +
 	"\x0fallow_subagents\x18\x05 \x01(\bH\x00R\x0eallowSubagents\x88\x01\x01B\x12\n" +
-	"\x10_allow_subagents\"\xc3\x01\n" +
+	"\x10_allow_subagents\"\xe2\x01\n" +
 	"\x0fSubmitTaskInput\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x1f\n" +
 	"\vbase_branch\x18\x03 \x01(\tR\n" +
 	"baseBranch\x12 \n" +
 	"\vinstruction\x18\x04 \x01(\tR\vinstruction\x12\x1d\n" +
-	"\adeliver\x18\x05 \x01(\bH\x00R\adeliver\x88\x01\x01B\n" +
+	"\adeliver\x18\x05 \x01(\bH\x00R\adeliver\x88\x01\x01\x12\x15\n" +
+	"\x03rsi\x18\x06 \x01(\bH\x01R\x03rsi\x88\x01\x01B\n" +
 	"\n" +
-	"\b_deliver\"y\n" +
+	"\b_deliverB\x06\n" +
+	"\x04_rsi\"y\n" +
 	"\x12SubmitTasksRequest\x12/\n" +
 	"\x05batch\x18\x01 \x01(\v2\x19.codeyard.v1.BatchOptionsR\x05batch\x122\n" +
 	"\x05tasks\x18\x02 \x03(\v2\x1c.codeyard.v1.SubmitTaskInputR\x05tasks\"\x9c\x01\n" +

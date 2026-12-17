@@ -327,6 +327,9 @@ type runResult struct {
 	// Deliver 是任务成功结束后平台的交付情况（推送交付分支、创建合并请求）。
 	// 只在任务带仓库、交付开关开着时出现；交付失败不影响任务的成功状态，原因记在这里。
 	Deliver *deliverInfo `json:"deliver,omitempty"`
+	// RSI 是任务成功结束后平台的技能提炼情况（RSI 记忆+技能层）。只在提炼开关开着时出现；
+	// 提炼失败同样不影响任务的成功状态。
+	RSI *rsiInfo `json:"rsi,omitempty"`
 }
 
 // deliverInfo 是交付的结果，写进任务的 result JSON。
@@ -420,11 +423,17 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 	if err := loop.RegisterAgentTools(reg); err != nil {
 		return fail("登记工具失败: %v", err)
 	}
+	// RSI 复用链：与任务指令相关的技能注入这次运行（索引进系统提示词，正文按需经 skill_read 读）。
+	injected := w.injectSkills(ctx, reg, task)
+	if len(injected) > 0 {
+		w.log.InfoContext(ctx, "注入技能", "task", task.ID, "skills", len(injected))
+	}
 	h := loop.New(loop.Config{
 		Model: task.Model, MaxRuntime: time.Duration(task.MaxRuntimeSeconds) * time.Second,
 		ContextWindow: w.cfg.ContextWindow, MaxTurns: w.cfg.MaxTurns, MaxOutputTokens: w.cfg.MaxOutputTokens, Toolset: w.cfg.Toolset,
 		MaxToolCallsPerTurn: w.cfg.MaxToolCallsPerTurn,
 		MaxConcurrentAgents: w.cfg.MaxConcurrentAgents, MaxAgentTurns: w.cfg.MaxAgentTurns, AgentRuntime: w.cfg.AgentRuntime,
+		Skills: injected,
 	}, w.provider(task.Model), reg, sink, loop.Options{
 		Control: loop.ControlFunc(func(cctx context.Context) (bool, error) {
 			fresh, err := w.st.GetTask(cctx, task.ID)
@@ -506,6 +515,12 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 		// 代码做出来了是事实，交付是附加动作，失败原因记录在结果里，可以补救。
 		if task.Deliver && task.RepoURL != "" {
 			result.Deliver = w.deliverResult(ctx, task, ws, sink)
+		}
+		// RSI 沉淀链：成功后由独立反思调用把解法提炼成技能草稿（candidate）。
+		// 同样是附加动作，失败不影响任务的成功状态。
+		if task.RSI {
+			result.RSI = w.distillSkill(ctx, task, entries, sink)
+			w.emitDistilled(ctx, sink, string(task.ID), result.RSI)
 		}
 	case loop.StatusCancelled:
 		finish.Status = store.StatusCancelled

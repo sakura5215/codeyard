@@ -29,6 +29,8 @@ type submitRequest struct {
 		Instruction    string `json:"instruction"`
 		// Deliver 为 nil 时表示默认交付（成功结束后推送交付分支并创建合并请求）；false 表示只改文件不交付。
 		Deliver *bool `json:"deliver"`
+		// RSI 为 nil 时表示默认提炼（成功结束后反思总结成技能草稿）；false 表示这次不提炼。
+		RSI *bool `json:"rsi"`
 	} `json:"tasks"`
 }
 
@@ -40,7 +42,7 @@ func (s *Server) submitTasks(c *gin.Context) {
 	}
 	in := SubmitInput{BatchInstruction: req.Batch.Instruction, Model: req.Batch.Model, SandboxImage: req.Batch.SandboxImage, MaxRuntimeSeconds: req.Batch.MaxRuntimeSeconds, AllowSubagents: req.Batch.AllowSubagents}
 	for _, t := range req.Tasks {
-		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.IdempotencyKey, RepoURL: t.RepoURL, BaseBranch: t.BaseBranch, Instruction: t.Instruction, Deliver: t.Deliver})
+		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.IdempotencyKey, RepoURL: t.RepoURL, BaseBranch: t.BaseBranch, Instruction: t.Instruction, Deliver: t.Deliver, RSI: t.RSI})
 	}
 	res, err := s.SubmitTasks(c.Request.Context(), currentTenant(c), in)
 	if err != nil {

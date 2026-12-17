@@ -50,7 +50,13 @@ func (s *Server) SubmitTasks(ctx context.Context, req *pb.SubmitTasksRequest) (*
 			v := t.GetDeliver()
 			deliver = &v
 		}
-		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.GetIdempotencyKey(), RepoURL: t.GetRepoUrl(), BaseBranch: t.GetBaseBranch(), Instruction: t.GetInstruction(), Deliver: deliver})
+		// rsi 同理：省略时默认提炼技能，显式给 false 才关掉。
+		var rsi *bool
+		if t.Rsi != nil {
+			v := t.GetRsi()
+			rsi = &v
+		}
+		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.GetIdempotencyKey(), RepoURL: t.GetRepoUrl(), BaseBranch: t.GetBaseBranch(), Instruction: t.GetInstruction(), Deliver: deliver, RSI: rsi})
 	}
 	res, err := s.core.SubmitTasks(ctx, TenantFrom(ctx), in)
 	if err != nil {

@@ -34,6 +34,9 @@ const (
 	// TypeRunDelivered 表示平台在任务结束后把改动推送成交付分支、创建合并请求的结果。
 	// 它出现在结束事件之后：结束事件先发出，交付随后进行。
 	TypeRunDelivered Type = "run_delivered"
+	// TypeRunDistilled 表示平台在任务结束后提炼技能的结果。
+	// 它出现在结束事件之后：独立反思调用产出技能草稿（candidate），经晋升门后才会被复用。
+	TypeRunDistilled Type = "run_distilled"
 )
 
 // AllTypes 列出全部事件种类，顺序即文档顺序。
@@ -52,6 +55,7 @@ var AllTypes = []Type{
 	TypeRunFailed,
 	TypeRunCancelled,
 	TypeRunDelivered,
+	TypeRunDistilled,
 }
 
 // EndTypes 列出全部结束事件。每个任务结束时，它的进度里一定有且只有其中一条。
@@ -221,6 +225,17 @@ type RunDeliveredPayload struct {
 	// PRURL 是合并请求页面的地址。
 	PRURL string `json:"pr_url,omitempty"`
 	// Error 是交付失败时的原因（已经去掉凭据）。
+	Error string `json:"error,omitempty"`
+}
+
+// RunDistilledPayload 是平台在任务结束后提炼技能的事件内容。它出现在结束事件之后：
+// 独立反思调用读任务的执行轨迹，产出一条技能草稿（candidate）入库，经晋升门后才会被后续任务复用。
+type RunDistilledPayload struct {
+	// Status：distilled（已产出草稿入库）、skipped（没有值得提炼的）、rejected（产出但没过规则门）、failed（反思调用出错）。
+	Status string `json:"status"`
+	// Skill 是技能名（distilled 时给出）。
+	Skill string `json:"skill,omitempty"`
+	// Error 是失败原因。
 	Error string `json:"error,omitempty"`
 }
 

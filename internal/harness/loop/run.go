@@ -975,7 +975,7 @@ func (r *run) access() tools.Access {
 // systemPrompt 返回本次请求使用的系统提示词。子智能体用它自己的；主智能体在允许派出子智能体时多一段使用说明。
 func (r *run) systemPrompt() string {
 	if r.h.cfg.SystemPrompt != "" {
-		return r.h.cfg.SystemPrompt
+		return appendSkillsIndex(r.h.cfg.SystemPrompt, r.h.cfg.Skills)
 	}
 	names, _ := r.h.reg.DefinitionsFor(r.toolset, r.access())
 	parts := make([]string, 0, len(names))
@@ -983,13 +983,36 @@ func (r *run) systemPrompt() string {
 		parts = append(parts, d.Name)
 	}
 	if r.agent != nil {
+		// 子智能体看不到技能索引：技能面向任务，由主智能体决定用不用。
 		return fmt.Sprintf(subAgentSystemPrompt, strings.Join(parts, "、"))
 	}
 	guide := ""
 	if r.h.opts.SubAgents {
 		guide = agentGuide
 	}
-	return fmt.Sprintf(defaultSystemPrompt, strings.Join(parts, "、"), guide)
+	return appendSkillsIndex(fmt.Sprintf(defaultSystemPrompt, strings.Join(parts, "、"), guide), r.h.cfg.Skills)
+}
+
+// skillsIndexHeader 是技能索引段的抬头。索引进系统提示词（渐进披露 Level 0），
+// 正文（Level 1）由模型用 skill_read 按需读取——不相关的技能不占上下文。
+const skillsIndexHeader = `
+## 可复用技能
+下面是这个任务可能用得上的技能（名字：一句话说明）。判断某条和当前任务相关时，用 skill_read 工具读它的完整内容（步骤、陷阱、验证方法）再照着做；和任务无关的不要读。
+
+`
+
+// appendSkillsIndex 把技能索引拼在系统提示词后面。没有技能时原样返回。
+func appendSkillsIndex(prompt string, skills []tools.Skill) string {
+	if len(skills) == 0 {
+		return prompt
+	}
+	var b strings.Builder
+	b.WriteString(prompt)
+	b.WriteString(skillsIndexHeader)
+	for _, sk := range skills {
+		fmt.Fprintf(&b, "- %s：%s\n", sk.Name, sk.Description)
+	}
+	return b.String()
 }
 
 // tagAgent 给子智能体产生的事件标上来源：payload 里多出 agent（标识）和 agent_name（名字）两个字段。

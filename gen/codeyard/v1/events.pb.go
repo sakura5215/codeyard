@@ -53,6 +53,7 @@ type Event struct {
 	//	*Event_RawPayload
 	//	*Event_AgentReport
 	//	*Event_RunDelivered
+	//	*Event_RunDistilled
 	Payload isEvent_Payload `protobuf_oneof:"payload"`
 	// 这条事件由哪个子智能体产生（标识和名字）。主智能体产生的事件两者都为空。
 	// 一个任务里可以有一个主智能体和几个子智能体同时运行，它们的事件按产生的先后混在一起，靠这两个字段区分。
@@ -262,6 +263,15 @@ func (x *Event) GetRunDelivered() *RunDelivered {
 	return nil
 }
 
+func (x *Event) GetRunDistilled() *RunDistilled {
+	if x != nil {
+		if x, ok := x.Payload.(*Event_RunDistilled); ok {
+			return x.RunDistilled
+		}
+	}
+	return nil
+}
+
 func (x *Event) GetAgent() string {
 	if x != nil {
 		return x.Agent
@@ -341,6 +351,10 @@ type Event_RunDelivered struct {
 	RunDelivered *RunDelivered `protobuf:"bytes,21,opt,name=run_delivered,json=runDelivered,proto3,oneof"`
 }
 
+type Event_RunDistilled struct {
+	RunDistilled *RunDistilled `protobuf:"bytes,22,opt,name=run_distilled,json=runDistilled,proto3,oneof"`
+}
+
 func (*Event_TurnStarted) isEvent_Payload() {}
 
 func (*Event_TextDelta) isEvent_Payload() {}
@@ -370,6 +384,8 @@ func (*Event_RawPayload) isEvent_Payload() {}
 func (*Event_AgentReport) isEvent_Payload() {}
 
 func (*Event_RunDelivered) isEvent_Payload() {}
+
+func (*Event_RunDistilled) isEvent_Payload() {}
 
 // 一个子智能体把结果交给了主智能体。
 type AgentReport struct {
@@ -1195,6 +1211,70 @@ func (x *RunCancelled) GetCanContinue() bool {
 	return false
 }
 
+// 平台在任务结束后提炼技能的结果。出现在结束事件之后。
+type RunDistilled struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// distilled（草稿已入库）、skipped（没有值得提炼的）、rejected（没过规则门）、failed（反思调用出错）。
+	Status string `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	// 技能名（distilled 时给出）。
+	Skill string `protobuf:"bytes,2,opt,name=skill,proto3" json:"skill,omitempty"`
+	// 失败或被拒原因。
+	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RunDistilled) Reset() {
+	*x = RunDistilled{}
+	mi := &file_codeyard_v1_events_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RunDistilled) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RunDistilled) ProtoMessage() {}
+
+func (x *RunDistilled) ProtoReflect() protoreflect.Message {
+	mi := &file_codeyard_v1_events_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RunDistilled.ProtoReflect.Descriptor instead.
+func (*RunDistilled) Descriptor() ([]byte, []int) {
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RunDistilled) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *RunDistilled) GetSkill() string {
+	if x != nil {
+		return x.Skill
+	}
+	return ""
+}
+
+func (x *RunDistilled) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 // 平台在任务结束后把改动交付出去的结果。出现在结束事件之后。
 type RunDelivered struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1212,7 +1292,7 @@ type RunDelivered struct {
 
 func (x *RunDelivered) Reset() {
 	*x = RunDelivered{}
-	mi := &file_codeyard_v1_events_proto_msgTypes[14]
+	mi := &file_codeyard_v1_events_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1304,7 @@ func (x *RunDelivered) String() string {
 func (*RunDelivered) ProtoMessage() {}
 
 func (x *RunDelivered) ProtoReflect() protoreflect.Message {
-	mi := &file_codeyard_v1_events_proto_msgTypes[14]
+	mi := &file_codeyard_v1_events_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1317,7 @@ func (x *RunDelivered) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunDelivered.ProtoReflect.Descriptor instead.
 func (*RunDelivered) Descriptor() ([]byte, []int) {
-	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{14}
+	return file_codeyard_v1_events_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RunDelivered) GetStatus() string {
@@ -1279,7 +1359,7 @@ var File_codeyard_v1_events_proto protoreflect.FileDescriptor
 
 const file_codeyard_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"\x18codeyard/v1/events.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xfb\b\n" +
+	"\x18codeyard/v1/events.proto\x12\vcodeyard.v1\x1a\x18codeyard/v1/common.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbd\t\n" +
 	"\x05Event\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x12\n" +
@@ -1305,7 +1385,8 @@ const file_codeyard_v1_events_proto_rawDesc = "" +
 	"\vraw_payload\x18\x11 \x01(\v2\x17.google.protobuf.StructH\x00R\n" +
 	"rawPayload\x12=\n" +
 	"\fagent_report\x18\x14 \x01(\v2\x18.codeyard.v1.AgentReportH\x00R\vagentReport\x12@\n" +
-	"\rrun_delivered\x18\x15 \x01(\v2\x19.codeyard.v1.RunDeliveredH\x00R\frunDelivered\x12\x14\n" +
+	"\rrun_delivered\x18\x15 \x01(\v2\x19.codeyard.v1.RunDeliveredH\x00R\frunDelivered\x12@\n" +
+	"\rrun_distilled\x18\x16 \x01(\v2\x19.codeyard.v1.RunDistilledH\x00R\frunDistilled\x12\x14\n" +
 	"\x05agent\x18\x12 \x01(\tR\x05agent\x12\x1d\n" +
 	"\n" +
 	"agent_name\x18\x13 \x01(\tR\tagentNameB\t\n" +
@@ -1367,7 +1448,11 @@ const file_codeyard_v1_events_proto_rawDesc = "" +
 	"\fcan_continue\x18\x03 \x01(\bR\vcanContinue\"G\n" +
 	"\fRunCancelled\x12\x14\n" +
 	"\x05turns\x18\x01 \x01(\x05R\x05turns\x12!\n" +
-	"\fcan_continue\x18\x02 \x01(\bR\vcanContinue\"\x83\x01\n" +
+	"\fcan_continue\x18\x02 \x01(\bR\vcanContinue\"R\n" +
+	"\fRunDistilled\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x14\n" +
+	"\x05skill\x18\x02 \x01(\tR\x05skill\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\x83\x01\n" +
 	"\fRunDelivered\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x16\n" +
 	"\x06branch\x18\x02 \x01(\tR\x06branch\x12\x16\n" +
@@ -1387,7 +1472,7 @@ func file_codeyard_v1_events_proto_rawDescGZIP() []byte {
 	return file_codeyard_v1_events_proto_rawDescData
 }
 
-var file_codeyard_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_codeyard_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_codeyard_v1_events_proto_goTypes = []any{
 	(*Event)(nil),                 // 0: codeyard.v1.Event
 	(*AgentReport)(nil),           // 1: codeyard.v1.AgentReport
@@ -1403,15 +1488,16 @@ var file_codeyard_v1_events_proto_goTypes = []any{
 	(*RunStopped)(nil),            // 11: codeyard.v1.RunStopped
 	(*RunFailed)(nil),             // 12: codeyard.v1.RunFailed
 	(*RunCancelled)(nil),          // 13: codeyard.v1.RunCancelled
-	(*RunDelivered)(nil),          // 14: codeyard.v1.RunDelivered
-	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 16: google.protobuf.Struct
-	(*Usage)(nil),                 // 17: codeyard.v1.Usage
-	(UsageKind)(0),                // 18: codeyard.v1.UsageKind
-	(OutcomeReason)(0),            // 19: codeyard.v1.OutcomeReason
+	(*RunDistilled)(nil),          // 14: codeyard.v1.RunDistilled
+	(*RunDelivered)(nil),          // 15: codeyard.v1.RunDelivered
+	(*timestamppb.Timestamp)(nil), // 16: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 17: google.protobuf.Struct
+	(*Usage)(nil),                 // 18: codeyard.v1.Usage
+	(UsageKind)(0),                // 19: codeyard.v1.UsageKind
+	(OutcomeReason)(0),            // 20: codeyard.v1.OutcomeReason
 }
 var file_codeyard_v1_events_proto_depIdxs = []int32{
-	15, // 0: codeyard.v1.Event.at:type_name -> google.protobuf.Timestamp
+	16, // 0: codeyard.v1.Event.at:type_name -> google.protobuf.Timestamp
 	2,  // 1: codeyard.v1.Event.turn_started:type_name -> codeyard.v1.TurnStarted
 	3,  // 2: codeyard.v1.Event.text_delta:type_name -> codeyard.v1.TextDelta
 	4,  // 3: codeyard.v1.Event.tool_called:type_name -> codeyard.v1.ToolCalled
@@ -1424,18 +1510,19 @@ var file_codeyard_v1_events_proto_depIdxs = []int32{
 	11, // 10: codeyard.v1.Event.run_stopped:type_name -> codeyard.v1.RunStopped
 	12, // 11: codeyard.v1.Event.run_failed:type_name -> codeyard.v1.RunFailed
 	13, // 12: codeyard.v1.Event.run_cancelled:type_name -> codeyard.v1.RunCancelled
-	16, // 13: codeyard.v1.Event.raw_payload:type_name -> google.protobuf.Struct
+	17, // 13: codeyard.v1.Event.raw_payload:type_name -> google.protobuf.Struct
 	1,  // 14: codeyard.v1.Event.agent_report:type_name -> codeyard.v1.AgentReport
-	14, // 15: codeyard.v1.Event.run_delivered:type_name -> codeyard.v1.RunDelivered
-	16, // 16: codeyard.v1.ToolCalled.arguments:type_name -> google.protobuf.Struct
-	17, // 17: codeyard.v1.Compacted.cost:type_name -> codeyard.v1.Usage
-	18, // 18: codeyard.v1.CreditsCharged.kind:type_name -> codeyard.v1.UsageKind
-	19, // 19: codeyard.v1.RunStopped.reason:type_name -> codeyard.v1.OutcomeReason
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	15, // 15: codeyard.v1.Event.run_delivered:type_name -> codeyard.v1.RunDelivered
+	14, // 16: codeyard.v1.Event.run_distilled:type_name -> codeyard.v1.RunDistilled
+	17, // 17: codeyard.v1.ToolCalled.arguments:type_name -> google.protobuf.Struct
+	18, // 18: codeyard.v1.Compacted.cost:type_name -> codeyard.v1.Usage
+	19, // 19: codeyard.v1.CreditsCharged.kind:type_name -> codeyard.v1.UsageKind
+	20, // 20: codeyard.v1.RunStopped.reason:type_name -> codeyard.v1.OutcomeReason
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_codeyard_v1_events_proto_init() }
@@ -1460,6 +1547,7 @@ func file_codeyard_v1_events_proto_init() {
 		(*Event_RawPayload)(nil),
 		(*Event_AgentReport)(nil),
 		(*Event_RunDelivered)(nil),
+		(*Event_RunDistilled)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1467,7 +1555,7 @@ func file_codeyard_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_codeyard_v1_events_proto_rawDesc), len(file_codeyard_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

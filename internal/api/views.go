@@ -25,6 +25,8 @@ type TaskView struct {
 	Model             string           `json:"model"`
 	// Deliver 为 false 时表示这个任务成功结束后不交付（不推送分支、不创建合并请求）。
 	Deliver           bool             `json:"deliver"`
+	// RSI 为 false 时表示这个任务成功结束后不提炼技能。
+	RSI               bool             `json:"rsi"`
 	Attempts          int              `json:"attempts"`
 	CancelRequested   bool             `json:"cancel_requested"`
 	MaxRuntimeSeconds int              `json:"max_runtime_seconds"`
@@ -63,6 +65,7 @@ func taskToView(t store.Task) TaskView {
 		ID: t.ID, SessionID: sessionID, BatchID: t.BatchID, IdempotencyKey: t.IdempotencyKey, Status: t.Status, RepoURL: t.RepoURL,
 		BaseBranch: t.BaseBranch, Instruction: t.Instruction, Model: t.Model, Attempts: t.Attempts,
 		Deliver: t.Deliver,
+		RSI:     t.RSI,
 		CancelRequested: t.CancelRequested, MaxRuntimeSeconds: t.MaxRuntimeSeconds, Result: decodeObject(t.Result),
 		LastError: t.LastError, Usage: t.Usage, CreatedAt: t.CreatedAt,
 		StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt, Outcome: outcomeOf(t),

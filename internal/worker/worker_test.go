@@ -199,12 +199,16 @@ func newTask(t *testing.T, st *store.Store, instruction string, quota int64) sto
 		t.Fatal(err)
 	}
 	_, tasks, err := st.CreateBatchWithTasks(ctx, store.Batch{TenantID: tenant.ID, Instruction: instruction, Model: "scripted", MaxRuntimeSeconds: 60},
-		[]store.TaskInput{{RepoURL: ""}})
+		// RSI 关掉：这里的测试关注主循环的行为，不需要任务后再来一次反思调用。
+		[]store.TaskInput{{RepoURL: "", RSI: &testRSIOff}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tasks[0]
 }
+
+// testRSIOff 是 newTask 里给任务关掉技能提炼用的。
+var testRSIOff = false
 
 func publishTask(t *testing.T, prod *queue.Producer, taskID, tenantID store.ID) {
 	t.Helper()

@@ -117,9 +117,18 @@ func main() {
 		// 用来验证任务运行期间发的消息确实到了模型手里。
 		var later []string
 		users := 0
+		distilling, skillIndexed := false, false
 		for _, m := range req.Messages {
 			if m.Role == "system" && strings.HasPrefix(m.Content, "你在压缩") {
 				summarizing = true
+			}
+			// RSI 技能提炼的反思请求：回一条技能草稿 JSON，供任务成功后的沉淀链走完全程。
+			if m.Role == "system" && strings.Contains(m.Content, "复盘助手") {
+				distilling = true
+			}
+			// 任务请求带技能索引（RSI 复用链注入）时：第一轮读技能正文，读完给出最终回答。
+			if m.Role == "system" && strings.Contains(m.Content, "可复用技能") {
+				skillIndexed = true
 			}
 			if m.Role == "user" && strings.HasPrefix(m.Content, "[以下是此前对话的摘要") {
 				compacted = true
@@ -143,6 +152,8 @@ func main() {
 		var calls []call
 		truncated, refused := false, false
 		switch {
+		case distilling:
+			text = `{"skill": true, "name": "fake-hello-check", "description": "创建并核对文件的通用做法。", "tags": "创建,核对,文件", "body": "## 何时使用\n需要创建文件并核对内容时。\n## 步骤\n先写文件，再用对应命令核对。\n## 陷阱\n写完不核对等于没做完。\n## 验证\n命令输出与要求一致。"}`
 		case summarizing:
 			text = "用户要求创建 hello.py 并核对内容；已经完成的步骤见上面。"
 		case req.Model == "fake-coder-overflow" && toolResults == 1 && !compacted:
@@ -150,6 +161,13 @@ func main() {
 			refused = true
 		case req.Model == "fake-coder-agents":
 			text, calls = agentScript(req, toolResults)
+		case skillIndexed:
+			// 复用链：第一轮读技能正文，之后照技能的验证方式给出最终回答。
+			if toolResults == 0 {
+				text, calls = "先读技能正文。", []call{{ID: "call_skill", Name: "skill_read", Args: `{"name":"fake-hello-check"}`}}
+			} else {
+				text = "按技能的步骤完成：创建文件并核对了内容。"
+			}
 		default:
 			text, calls = script(toolResults, later)
 			if req.Model == "fake-coder-truncate" && toolResults == 0 && skipped == 0 && !compacted {

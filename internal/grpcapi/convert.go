@@ -85,7 +85,7 @@ func taskToProto(t api.TaskView) *pb.Task {
 		Id: string(t.ID), SessionId: string(t.SessionID), BatchId: string(t.BatchID), IdempotencyKey: t.IdempotencyKey,
 		Status: taskStatuses[t.Status], RepoUrl: t.RepoURL, BaseBranch: t.BaseBranch, Instruction: t.Instruction, Model: t.Model,
 		Attempts: int32(t.Attempts), CancelRequested: t.CancelRequested, MaxRuntimeSeconds: int32(t.MaxRuntimeSeconds),
-		Deliver: t.Deliver,
+		Deliver: t.Deliver, Rsi: t.RSI,
 		LastError: t.LastError, Usage: usageToProto(t.Usage),
 		CreatedAt: timestamp(t.CreatedAt), StartedAt: timestampOpt(t.StartedAt), FinishedAt: timestampOpt(t.FinishedAt), UpdatedAt: timestamp(t.UpdatedAt),
 	}
@@ -257,6 +257,13 @@ func eventToProto(ev store.TaskEvent) *pb.Event {
 		var p events.AgentReportPayload
 		if err := decode(&p); err == nil {
 			out.Payload = &pb.Event_AgentReport{AgentReport: &pb.AgentReport{Turn: int32(p.Turn), Agent: p.Agent, AgentName: p.AgentName, Status: p.Status}}
+		}
+	case events.TypeRunDistilled:
+		var p events.RunDistilledPayload
+		if err := decode(&p); err == nil {
+			out.Payload = &pb.Event_RunDistilled{RunDistilled: &pb.RunDistilled{
+				Status: p.Status, Skill: p.Skill, Error: p.Error,
+			}}
 		}
 	case events.TypeRunDelivered:
 		var p events.RunDeliveredPayload

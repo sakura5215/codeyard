@@ -71,6 +71,8 @@ message SubmitTaskInput {
   string instruction = 4;
   // 是否在任务成功结束后交付（推送交付分支并创建合并请求）。省略时为交付。
   optional bool deliver = 5;
+  // 是否在任务成功结束后提炼技能（RSI 记忆+技能层）。省略时为提炼。
+  optional bool rsi = 6;
 }
 
 message SubmitTasksRequest {

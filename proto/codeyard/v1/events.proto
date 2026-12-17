@@ -37,6 +37,7 @@ message Event {
     google.protobuf.Struct raw_payload = 17;
     AgentReport agent_report = 20;
     RunDelivered run_delivered = 21;
+    RunDistilled run_distilled = 22;
   }
   // 这条事件由哪个子智能体产生（标识和名字）。主智能体产生的事件两者都为空。
   // 一个任务里可以有一个主智能体和几个子智能体同时运行，它们的事件按产生的先后混在一起，靠这两个字段区分。
@@ -150,6 +151,16 @@ message RunFailed {
 message RunCancelled {
   int32 turns = 1;
   bool can_continue = 2;
+}
+
+// 平台在任务结束后提炼技能的结果。出现在结束事件之后。
+message RunDistilled {
+  // distilled（草稿已入库）、skipped（没有值得提炼的）、rejected（没过规则门）、failed（反思调用出错）。
+  string status = 1;
+  // 技能名（distilled 时给出）。
+  string skill = 2;
+  // 失败或被拒原因。
+  string error = 3;
 }
 
 // 平台在任务结束后把改动交付出去的结果。出现在结束事件之后。
