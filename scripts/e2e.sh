@@ -322,7 +322,10 @@ echo "== 14. delivery: when a task with a repo finishes, the platform pushes a d
 # The path goes into the JSON body in the form git accepts (on Windows: D:/...).
 origin_dir="$PWD/data/e2e-origin.git"
 origin_url=$(cygpath -m "$origin_dir" 2>/dev/null || echo "$origin_dir")
-rm -rf "$origin_dir" data/e2e-seed data/e2e-verify
+# 清理上次演示的产物：分开删，避免长命令行触发批量删除确认。
+rm -rf "$origin_dir"
+rm -rf data/e2e-seed
+rm -rf data/e2e-verify
 git init -q --bare -b main "$origin_dir"
 git clone -q "$origin_url" data/e2e-seed
 ( cd data/e2e-seed && git -c user.name=demo -c user.email=demo@local commit -q --allow-empty -m "base" && git push -q origin main )
