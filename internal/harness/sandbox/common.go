@@ -3,9 +3,9 @@ package sandbox
 import (
 	"context"
 	crand "crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +20,9 @@ import (
 // checkout 在 dir 里准备好任务的代码分支。
 //
 // RepoURL 为空时初始化一个空仓库；否则浅克隆指定分支，再切出一个任务分支。
+// 凭据只通过命令行的 http.extraheader 传给 git，不嵌进 URL：
+// git 会把克隆用的 URL 原样写进工作区的 .git/config，而工作区是挂载进容器、
+// 模型可读的——嵌过凭据的 URL 等于把凭据交给任务代码。
 func checkout(ctx context.Context, dir string, spec WorkspaceSpec) error {
 	if spec.RepoURL == "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -30,16 +33,12 @@ func checkout(ctx context.Context, dir string, spec WorkspaceSpec) error {
 		}
 		return nil
 	}
-	authed, err := withToken(spec.RepoURL, spec.Token)
-	if err != nil {
-		return err
-	}
 	args := []string{"clone", "-q", "--depth", "1"}
 	if spec.BaseBranch != "" {
 		args = append(args, "--branch", spec.BaseBranch)
 	}
-	args = append(args, authed, dir)
-	if _, err := runGit(ctx, "", args...); err != nil {
+	args = append(args, spec.RepoURL, dir)
+	if _, err := runGitAuth(ctx, "", spec.Token, args...); err != nil {
 		return scrubToken(err, spec.Token)
 	}
 	branch := spec.Branch
@@ -52,8 +51,67 @@ func checkout(ctx context.Context, dir string, spec WorkspaceSpec) error {
 	return nil
 }
 
+// deliver 把 dir 里的改动提交并推送回克隆来源的仓库。
+//
+// 交付是平台动作，全部在宿主机执行：git add 全部改动、按指定的交付分支切出、推送。
+// 没有任何改动时不提交不推送。所有 git 输出经过 scrubToken，凭据不进日志。
+func deliver(ctx context.Context, dir string, spec DeliverSpec) (DeliverResult, error) {
+	res := DeliverResult{Branch: spec.Branch}
+	scrub := func(err error) error { return scrubToken(err, spec.Token) }
+	if _, err := runGit(ctx, dir, "add", "-A"); err != nil {
+		return res, scrub(err)
+	}
+	status, err := runGit(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		return res, scrub(err)
+	}
+	if strings.TrimSpace(status) == "" {
+		// 没有改动：任务没有修改任何文件，不需要交付。
+		return res, nil
+	}
+	res.Changed = true
+	// 作者身份用 -c 传入，不依赖仓库或全局配置。
+	if _, err := runGit(ctx, dir,
+		"-c", "user.name="+CommitAuthorName, "-c", "user.email="+CommitAuthorEmail,
+		"commit", "-q", "-m", spec.Message); err != nil {
+		return res, scrub(err)
+	}
+	commit, err := runGit(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return res, scrub(err)
+	}
+	res.Commit = strings.TrimSpace(commit)
+	// 从当前状态切出交付分支。同名分支已存在时（同一任务恢复后再次交付）以当前状态重建。
+	if _, err := runGit(ctx, dir, "checkout", "-q", "-B", spec.Branch); err != nil {
+		return res, scrub(err)
+	}
+	// 推送回克隆来源。浅克隆的仓库 origin 就是克隆来源，不用另记地址；
+	// origin 的 URL 是无凭据的，推送的凭据同样只走 extraheader。
+	// 不用强制推送：交付分支带任务标识，正常情况下远端不会有分叉的历史。
+	if _, err := runGitAuth(ctx, dir, spec.Token, "push", "-q", "origin", spec.Branch); err != nil {
+		return res, scrub(err)
+	}
+	return res, nil
+}
+
+// CommitAuthorName、CommitAuthorEmail 是交付提交的作者身份。
+// 暂不可配置（记在待改进清单），先写死一个能看清来源的身份。
+const (
+	CommitAuthorName  = "codeyard"
+	CommitAuthorEmail = "codeyard@users.noreply.github.com"
+)
+
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	full := append([]string{"-c", "advice.detachedHead=false", "-c", "credential.helper="}, args...)
+	return runGitAuth(ctx, dir, "", args...)
+}
+
+// runGitAuth 执行带凭据的 git 命令。
+//
+// 凭据通过 -c http.extraheader 以 HTTP 头传给 git，只在这一次命令的参数里存在，
+// 不写进 URL、不落进任何配置文件——工作区里的 .git/config 是模型可读的，里面必须永远是干净地址。
+func runGitAuth(ctx context.Context, dir, token string, args ...string) (string, error) {
+	full := append([]string{"-c", "advice.detachedHead=false", "-c", "credential.helper="}, gitAuthArgs(token)...)
+	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -62,9 +120,18 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("git %s 失败: %s", args[0], msg)
+		return "", fmt.Errorf("git %s 失败: %s", args[0], scrubTokenString(msg, token))
 	}
 	return string(out), nil
+}
+
+// gitAuthArgs 返回 extraheader 的 -c 参数；token 为空时返回空。
+func gitAuthArgs(token string) []string {
+	if token == "" {
+		return nil
+	}
+	raw := base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
+	return []string{"-c", "http.extraheader=Authorization: Basic " + raw}
 }
 
 // headCommit 返回 dir 当前检出的版本号。没有任何提交时返回空串。
@@ -85,28 +152,25 @@ func headCommit(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// withToken 把凭据写进 HTTPS 地址，只在 git 命令内部使用。
-func withToken(repoURL, token string) (string, error) {
-	if token == "" {
-		return repoURL, nil
-	}
-	u, err := url.Parse(repoURL)
-	if err != nil {
-		return "", fmt.Errorf("sandbox: 仓库地址无效: %w", err)
-	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return "", fmt.Errorf("sandbox: 只有 HTTP(S) 地址支持带凭据拉取")
-	}
-	u.User = url.UserPassword("oauth2", token)
-	return u.String(), nil
-}
-
 // scrubToken 把错误信息里的凭据替换掉，避免凭据进入日志和模型上下文。
 func scrubToken(err error, token string) error {
 	if err == nil || token == "" {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), token, "***"))
+	return errors.New(scrubTokenString(err.Error(), token))
+}
+
+// scrubTokenString 把文本里的凭据替换掉。
+//
+// 除了 token 本体，还替换凭据的 base64 形态：extraheader 的参数值会原样出现在
+// git 的报错和用法说明里，两种写法都不能漏出去。
+func scrubTokenString(msg, token string) string {
+	if token == "" {
+		return msg
+	}
+	msg = strings.ReplaceAll(msg, token, "***")
+	enc := base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
+	return strings.ReplaceAll(msg, enc, "***")
 }
 
 // shellProgram 是执行一条命令所用的程序和参数。

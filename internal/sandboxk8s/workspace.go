@@ -3,6 +3,7 @@ package sandboxk8s
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -318,6 +319,51 @@ func (w *workspace) HeadCommit(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("sandbox: 读取代码版本: %s", strings.TrimSpace(out))
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// Deliver 实现 sandbox.Workspace：在任务 pod 里提交并推送改动。
+//
+// 与 Docker/本地后端在宿主机执行不同，K8s 的工作区在集群的存储卷上，宿主机摸不到它，
+// git 只能在 pod 里跑。此时模型循环已经结束、pod 里只有平台发起的这一条命令，
+// 凭据经环境变量进命令进程，命令结束 pod 随即释放。注意推送要出网：
+// 集群的网络策略真的生效时，任务 pod 需要放行到代码仓库的出站连接，交付才能成功。
+func (w *workspace) Deliver(ctx context.Context, spec sandbox.DeliverSpec) (sandbox.DeliverResult, error) {
+	res := sandbox.DeliverResult{Branch: spec.Branch}
+	auth := ""
+	if spec.Token != "" {
+		raw := base64.StdEncoding.EncodeToString([]byte("oauth2:" + spec.Token))
+		auth = "Authorization: Basic " + raw
+	}
+	out, err := w.Run(ctx, deliverScript, sandbox.RunOptions{
+		Timeout: 5 * time.Minute,
+		Env: map[string]string{
+			"CY_DELIVER_MSG":    spec.Message,
+			"CY_DELIVER_BRANCH": spec.Branch,
+			"CY_DELIVER_AUTH":   auth,
+			"CY_AUTHOR_NAME":    sandbox.CommitAuthorName,
+			"CY_AUTHOR_EMAIL":   sandbox.CommitAuthorEmail,
+		},
+	})
+	scrub := func(s string) string {
+		if spec.Token == "" {
+			return s
+		}
+		s = strings.ReplaceAll(s, spec.Token, "***")
+		return strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte("oauth2:"+spec.Token)), "***")
+	}
+	if err != nil {
+		return res, fmt.Errorf("sandbox: 交付: %s", scrub(out.Stdout))
+	}
+	switch out.ExitCode {
+	case 42:
+		// 没有任何改动：不提交不推送。
+		return res, nil
+	case 0:
+		res.Changed = true
+		res.Commit = strings.TrimSpace(out.Stdout)
+		return res, nil
+	}
+	return res, fmt.Errorf("sandbox: 交付失败（退出码 %d）: %s", out.ExitCode, scrub(out.Stdout))
 }
 
 // dropPod 删除这个会话的任务 pod。pod 已经不在时不算错误。

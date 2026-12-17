@@ -69,6 +69,8 @@ message SubmitTaskInput {
   string base_branch = 3;
   // 为空时使用批次共用的指令。
   string instruction = 4;
+  // 是否在任务成功结束后交付（推送交付分支并创建合并请求）。省略时为交付。
+  optional bool deliver = 5;
 }
 
 message SubmitTasksRequest {

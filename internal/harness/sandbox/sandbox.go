@@ -24,6 +24,26 @@ type NetworkPolicy struct {
 	AllowedHosts []string
 }
 
+// DeliverSpec 是把任务的改动交付出去的参数。
+type DeliverSpec struct {
+	// Branch 是交付分支的名字：从工作区当前状态切出、推送到克隆来源的仓库。
+	Branch string
+	// Token 是推送用的凭据，只用于 git 命令内部，不会进入模型可见的上下文。
+	Token string
+	// Message 是交付提交的说明。
+	Message string
+}
+
+// DeliverResult 是交付的结果。
+type DeliverResult struct {
+	// Changed 为 false 表示工作区没有任何改动：不提交也不推送，无需创建合并请求。
+	Changed bool
+	// Commit 是交付提交的版本号；Changed 为 false 时为空。
+	Commit string
+	// Branch 是实际推送的分支名（等于 DeliverSpec.Branch）。
+	Branch string
+}
+
 // WorkspaceSpec 是为一个任务准备工作环境的参数。
 type WorkspaceSpec struct {
 	// RepoURL 为空时创建一个空目录。
@@ -82,6 +102,13 @@ type Workspace interface {
 	ListDir(ctx context.Context, path string) ([]FileInfo, error)
 	// HeadCommit 返回工作区当前的代码版本号，用来记进会话日志。
 	HeadCommit(ctx context.Context) (string, error)
+	// Deliver 把任务对工作区的改动提交并推送到克隆来源的仓库。
+	//
+	// 它在宿主机上执行（克隆本来就在宿主机完成，工作区目录也在宿主机磁盘上），
+	// 不经过容器、不给模型开任何网络出口：模型自己推不了代码，只有平台在任务结束后交付。
+	// 推送和建合并请求的网络访问都发生在宿主机的平台代码里。
+	// 工作区没有改动时不提交不推送，返回 Changed 为 false 的结果。
+	Deliver(ctx context.Context, spec DeliverSpec) (DeliverResult, error)
 	// Reused 为 true 表示这个工作区是之前运行留下的，里面的文件保持上次结束时的状态。
 	// Prepare 发现同一个会话的工作区目录还在时直接沿用它，不重新拉取代码，
 	// 这样任务恢复运行或用户接着上一次的结果继续时，之前对文件做的修改都还在。

@@ -23,6 +23,8 @@ type TaskView struct {
 	BaseBranch        string           `json:"base_branch,omitempty"`
 	Instruction       string           `json:"instruction"`
 	Model             string           `json:"model"`
+	// Deliver 为 false 时表示这个任务成功结束后不交付（不推送分支、不创建合并请求）。
+	Deliver           bool             `json:"deliver"`
 	Attempts          int              `json:"attempts"`
 	CancelRequested   bool             `json:"cancel_requested"`
 	MaxRuntimeSeconds int              `json:"max_runtime_seconds"`
@@ -60,6 +62,7 @@ func taskToView(t store.Task) TaskView {
 	return TaskView{
 		ID: t.ID, SessionID: sessionID, BatchID: t.BatchID, IdempotencyKey: t.IdempotencyKey, Status: t.Status, RepoURL: t.RepoURL,
 		BaseBranch: t.BaseBranch, Instruction: t.Instruction, Model: t.Model, Attempts: t.Attempts,
+		Deliver: t.Deliver,
 		CancelRequested: t.CancelRequested, MaxRuntimeSeconds: t.MaxRuntimeSeconds, Result: decodeObject(t.Result),
 		LastError: t.LastError, Usage: t.Usage, CreatedAt: t.CreatedAt,
 		StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt, Outcome: outcomeOf(t),

@@ -506,7 +506,9 @@ type Task struct {
 	FinishedAt *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
 	UpdatedAt  *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	// 任务怎么结束的。任务还没有结束时为空。
-	Outcome       *Outcome `protobuf:"bytes,20,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Outcome *Outcome `protobuf:"bytes,20,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	// 为 false 时表示这个任务成功结束后不交付（不推送分支、不创建合并请求）。
+	Deliver       bool `protobuf:"varint,21,opt,name=deliver,proto3" json:"deliver,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -679,6 +681,13 @@ func (x *Task) GetOutcome() *Outcome {
 		return x.Outcome
 	}
 	return nil
+}
+
+func (x *Task) GetDeliver() bool {
+	if x != nil {
+		return x.Deliver
+	}
+	return false
 }
 
 // 一个批次里各种状态的任务数。批次不单独存状态，每次查询时按任务表统计。
@@ -1272,7 +1281,7 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\x0e2\x18.codeyard.v1.OutcomeKindR\x04kind\x122\n" +
 	"\x06reason\x18\x02 \x01(\x0e2\x1a.codeyard.v1.OutcomeReasonR\x06reason\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12!\n" +
-	"\fcan_continue\x18\x04 \x01(\bR\vcanContinue\"\xad\x06\n" +
+	"\fcan_continue\x18\x04 \x01(\bR\vcanContinue\"\xc7\x06\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -1301,7 +1310,8 @@ const file_codeyard_v1_common_proto_rawDesc = "" +
 	"finishedAt\x129\n" +
 	"\n" +
 	"updated_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12.\n" +
-	"\aoutcome\x18\x14 \x01(\v2\x14.codeyard.v1.OutcomeR\aoutcome\"\x94\x01\n" +
+	"\aoutcome\x18\x14 \x01(\v2\x14.codeyard.v1.OutcomeR\aoutcome\x12\x18\n" +
+	"\adeliver\x18\x15 \x01(\bR\adeliver\"\x94\x01\n" +
 	"\fStatusCounts\x12\x16\n" +
 	"\x06queued\x18\x01 \x01(\x05R\x06queued\x12\x18\n" +
 	"\arunning\x18\x02 \x01(\x05R\arunning\x12\x1c\n" +

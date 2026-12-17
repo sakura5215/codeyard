@@ -44,7 +44,13 @@ func (s *Server) SubmitTasks(ctx context.Context, req *pb.SubmitTasksRequest) (*
 	in := api.SubmitInput{BatchInstruction: req.GetBatch().GetInstruction(), Model: req.GetBatch().GetModel(),
 		SandboxImage: req.GetBatch().GetSandboxImage(), MaxRuntimeSeconds: int(req.GetBatch().GetMaxRuntimeSeconds()), AllowSubagents: allowSubagents(req.GetBatch())}
 	for _, t := range req.GetTasks() {
-		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.GetIdempotencyKey(), RepoURL: t.GetRepoUrl(), BaseBranch: t.GetBaseBranch(), Instruction: t.GetInstruction()})
+		// proto 里 deliver 是 optional：省略时走平台的默认（交付），显式给 false 才关掉。
+		var deliver *bool
+		if t.Deliver != nil {
+			v := t.GetDeliver()
+			deliver = &v
+		}
+		in.Tasks = append(in.Tasks, store.TaskInput{IdempotencyKey: t.GetIdempotencyKey(), RepoURL: t.GetRepoUrl(), BaseBranch: t.GetBaseBranch(), Instruction: t.GetInstruction(), Deliver: deliver})
 	}
 	res, err := s.core.SubmitTasks(ctx, TenantFrom(ctx), in)
 	if err != nil {

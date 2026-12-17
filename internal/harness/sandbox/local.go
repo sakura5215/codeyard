@@ -141,6 +141,11 @@ func (w *localWorkspace) HeadCommit(ctx context.Context) (string, error) {
 	return headCommit(ctx, w.dir)
 }
 
+// Deliver 在宿主机目录上提交并推送改动。
+func (w *localWorkspace) Deliver(ctx context.Context, spec DeliverSpec) (DeliverResult, error) {
+	return deliver(ctx, w.dir, spec)
+}
+
 // Release 结束这次运行并保留文件。本地工作区在运行期间不占用别的资源，所以只需标记为已结束。
 func (w *localWorkspace) Release(_ context.Context) error {
 	w.closed = true

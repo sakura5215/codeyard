@@ -103,6 +103,8 @@ message Task {
   google.protobuf.Timestamp updated_at = 19;
   // 任务怎么结束的。任务还没有结束时为空。
   Outcome outcome = 20;
+  // 为 false 时表示这个任务成功结束后不交付（不推送分支、不创建合并请求）。
+  bool deliver = 21;
 }
 
 // 一个批次里各种状态的任务数。批次不单独存状态，每次查询时按任务表统计。

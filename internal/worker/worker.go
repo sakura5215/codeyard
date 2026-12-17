@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sakura5215/codeyard/internal/cache"
+	"github.com/sakura5215/codeyard/internal/deliver"
 	"github.com/sakura5215/codeyard/internal/events"
 	"github.com/sakura5215/codeyard/internal/harness/loop"
 	"github.com/sakura5215/codeyard/internal/harness/sandbox"
@@ -75,6 +76,12 @@ type Config struct {
 	AgentRuntime        time.Duration
 	// PriceTTL 是模型单价的缓存时间。
 	PriceTTL time.Duration
+
+	// GitToken 是推送交付分支、拉取私有仓库用的凭据。为空时只支持公开仓库的克隆，
+	// 交付推送失败会记录在任务结果里，不影响任务的成功状态。
+	GitToken string
+	// PR 是创建合并请求的服务。为空时交付只推送分支，不创建合并请求。
+	PR deliver.Provider
 }
 
 func (c Config) withDefaults() Config {
@@ -317,6 +324,22 @@ type runResult struct {
 	Usage          store.Usage `json:"usage"`
 	Attempts       int         `json:"attempts"`
 	HarnessVersion string      `json:"harness_version"`
+	// Deliver 是任务成功结束后平台的交付情况（推送交付分支、创建合并请求）。
+	// 只在任务带仓库、交付开关开着时出现；交付失败不影响任务的成功状态，原因记在这里。
+	Deliver *deliverInfo `json:"deliver,omitempty"`
+}
+
+// deliverInfo 是交付的结果，写进任务的 result JSON。
+type deliverInfo struct {
+	// Status：pushed=推送并创建了合并请求；unchanged=工作区没有改动，无需交付；
+	// pushed_no_pr=分支推送成功但合并请求创建失败；failed=推送失败。
+	Status string `json:"status"`
+	Branch  string `json:"branch,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+	// PRURL 是合并请求页面的地址。
+	PRURL string `json:"pr_url,omitempty"`
+	// Error 是交付失败时的原因（已经去掉凭据）。
+	Error string `json:"error,omitempty"`
 }
 
 // execute 运行任务，返回应写入的最终状态。准备阶段或运行中的失败都转成失败状态返回。
@@ -360,6 +383,7 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 	}
 	ws, err := w.backend.Prepare(ctx, string(sessionID), sandbox.WorkspaceSpec{
 		RepoURL: task.RepoURL, BaseBranch: task.BaseBranch, Image: batch.SandboxImage, Branch: "codeyard/task",
+		Token: w.cfg.GitToken,
 	})
 	if err != nil {
 		return fail("准备工作区失败: %v", err)
@@ -478,6 +502,11 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 		finish.Status = store.StatusSucceeded
 		result.Status = "completed"
 		result.Output = res.Output
+		// 交付（推送交付分支、创建合并请求）在任务成功之后进行。交付失败不影响任务的成功状态：
+		// 代码做出来了是事实，交付是附加动作，失败原因记录在结果里，可以补救。
+		if task.Deliver && task.RepoURL != "" {
+			result.Deliver = w.deliverResult(ctx, task, ws, sink)
+		}
 	case loop.StatusCancelled:
 		finish.Status = store.StatusCancelled
 		result.Status = "cancelled"
@@ -490,6 +519,86 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 	}
 	finish.Result = result
 	return finish
+}
+
+// deliverResult 把任务的改动推送成交付分支并创建合并请求，返回写进任务结果的信息。
+//
+// 每个任务一个交付分支（codeyard/deliver-<任务标识>），从工作区当前状态切出：
+// 同一会话的多个任务各自一个分支、各自一个合并请求，互不覆盖。
+// 工作区没有任何改动时不提交不推送。全程是平台的动作：模型循环已经结束，
+// 模型没有、也不曾有推送代码的网络出口。
+func (w *Worker) deliverResult(ctx context.Context, task store.Task, ws sandbox.Workspace, sink *taskSink) *deliverInfo {
+	branch := "codeyard/deliver-" + string(task.ID)
+	info := &deliverInfo{Branch: branch}
+	push, err := ws.Deliver(ctx, sandbox.DeliverSpec{
+		Branch: branch, Token: w.cfg.GitToken,
+		Message: "CodeYard 任务 " + string(task.ID) + "\n\n" + task.Instruction,
+	})
+	if err != nil {
+		// 错误信息已经过凭据擦除（sandbox 包的约定），可以直接记录。
+		info.Status = "failed"
+		info.Error = err.Error()
+		w.log.ErrorContext(ctx, "交付失败", "task", task.ID, "err", err.Error())
+		w.emitDelivered(ctx, sink, info)
+		return info
+	}
+	info.Commit = push.Commit
+	if !push.Changed {
+		info.Status = "unchanged"
+		w.log.InfoContext(ctx, "工作区没有改动，不需要交付", "task", task.ID)
+		w.emitDelivered(ctx, sink, info)
+		return info
+	}
+	if w.cfg.PR == nil {
+		// 没配置合并请求服务：分支已经推上去，调用方可以从仓库里看到。
+		info.Status = "pushed_no_pr"
+		info.Error = "没有配置合并请求服务，只推送了分支"
+		w.emitDelivered(ctx, sink, info)
+		return info
+	}
+	pr, err := w.cfg.PR.CreatePullRequest(ctx, deliver.PullRequest{
+		RepoURL: task.RepoURL, Base: task.BaseBranch, Head: branch,
+		Title: "CodeYard: " + firstLine(task.Instruction),
+		Body:  "由 CodeYard 任务 " + string(task.ID) + " 交付（模型 " + task.Model + "）。",
+	})
+	if err != nil {
+		info.Status = "pushed_no_pr"
+		info.Error = err.Error()
+		w.log.ErrorContext(ctx, "创建合并请求失败", "task", task.ID, "err", err.Error())
+		w.emitDelivered(ctx, sink, info)
+		return info
+	}
+	info.Status = "pushed"
+	info.PRURL = pr.URL
+	w.log.InfoContext(ctx, "任务交付", "task", task.ID, "branch", branch, "pr", pr.URL)
+	w.emitDelivered(ctx, sink, info)
+	return info
+}
+
+// emitDelivered 发出交付结果事件。事件发不出去只记日志：交付结果已经写进任务结果里，
+// 消费方拿不到事件时可以从任务状态上看到。
+func (w *Worker) emitDelivered(ctx context.Context, sink *taskSink, info *deliverInfo) {
+	if sink == nil {
+		return
+	}
+	if ev, err := events.New(string(sink.task.ID), 0, events.TypeRunDelivered, time.Now(),
+		events.RunDeliveredPayload{
+			Status: info.Status, Branch: info.Branch, Commit: info.Commit, PRURL: info.PRURL, Error: info.Error,
+		}); err == nil {
+		_ = sink.Emit(ctx, ev)
+	}
+}
+
+// firstLine 返回文本的第一行，供合并请求的标题用。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	r := []rune(s)
+	if len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return s
 }
 
 // endReason 把主循环的结束方式转成写给调用方看的原因。

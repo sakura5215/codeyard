@@ -31,6 +31,9 @@ const (
 	TypeMessageDelivered Type = "user_message_delivered"
 	// TypeAgentReport 表示一个子智能体的结果交到了主智能体手里。
 	TypeAgentReport Type = "agent_report"
+	// TypeRunDelivered 表示平台在任务结束后把改动推送成交付分支、创建合并请求的结果。
+	// 它出现在结束事件之后：结束事件先发出，交付随后进行。
+	TypeRunDelivered Type = "run_delivered"
 )
 
 // AllTypes 列出全部事件种类，顺序即文档顺序。
@@ -48,6 +51,7 @@ var AllTypes = []Type{
 	TypeRunStopped,
 	TypeRunFailed,
 	TypeRunCancelled,
+	TypeRunDelivered,
 }
 
 // EndTypes 列出全部结束事件。每个任务结束时，它的进度里一定有且只有其中一条。
@@ -205,6 +209,19 @@ type RunCancelledPayload struct {
 	Turns int `json:"turns"`
 	// CanContinue 为 true 表示对话记录和工作区都还在，用户可以接着上一次的结果继续。
 	CanContinue bool `json:"can_continue"`
+}
+
+// RunDeliveredPayload 是平台交付结果的事件内容。它出现在结束事件之后：
+// 任务结束时事件先发出，交付（推送分支、创建合并请求）随后进行、结果再发一条事件。
+type RunDeliveredPayload struct {
+	// Status：pushed、unchanged、pushed_no_pr、failed，语义同任务结果里的 deliver 字段。
+	Status string `json:"status"`
+	Branch string `json:"branch,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	// PRURL 是合并请求页面的地址。
+	PRURL string `json:"pr_url,omitempty"`
+	// Error 是交付失败时的原因（已经去掉凭据）。
+	Error string `json:"error,omitempty"`
 }
 
 // RunFailedPayload 是任务因出错而结束时的事件内容。

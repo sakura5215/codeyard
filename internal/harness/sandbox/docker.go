@@ -347,6 +347,12 @@ func (w *dockerWorkspace) HeadCommit(ctx context.Context) (string, error) {
 	return headCommit(ctx, w.dir)
 }
 
+// Deliver 在宿主机的挂载目录上提交并推送改动：文件操作本来落在宿主机目录，
+// 交付不需要容器参与，模型也没有任何网络出口。
+func (w *dockerWorkspace) Deliver(ctx context.Context, spec DeliverSpec) (DeliverResult, error) {
+	return deliver(ctx, w.dir, spec)
+}
+
 // Release 停掉任务容器，保留挂载的宿主机目录：之后的任务在同一份目录上重新启动容器即可接着做。
 func (w *dockerWorkspace) Release(ctx context.Context) error {
 	if w.closed {

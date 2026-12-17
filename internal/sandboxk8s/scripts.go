@@ -47,6 +47,22 @@ git -C /workspace remote set-url origin "$REPO_URL" || exit 1
 git -C /workspace checkout -q -b "$BRANCH" || exit 1
 `
 
+	// deliverScript 在任务 pod 里提交并推送改动（模型循环已经结束，pod 里只有平台发起的这一条命令）。
+	// 推送凭据经 CY_DELIVER_AUTH 以 http extraheader 传入，不进任何 URL 和配置文件；
+	// 命令结束后 pod 随即释放，凭据不在任何地方留存。工作区没有改动时以 42 退出，不提交不推送。
+	deliverScript = `set -e
+git add -A
+[ -n "$(git status --porcelain)" ] || exit 42
+git -c user.name="$CY_AUTHOR_NAME" -c user.email="$CY_AUTHOR_EMAIL" commit -q -m "$CY_DELIVER_MSG"
+git checkout -q -B "$CY_DELIVER_BRANCH"
+if [ -n "$CY_DELIVER_AUTH" ]; then
+  git -c "http.extraheader=$CY_DELIVER_AUTH" push -q origin "$CY_DELIVER_BRANCH"
+else
+  git push -q origin "$CY_DELIVER_BRANCH"
+fi
+git rev-parse HEAD
+`
+
 	// reaper 是任务 pod 的 1 号进程：回收已经结束的进程，否则它们会一直占着进程号。
 	//
 	// 通过接口执行的命令不是它的子进程，它们结束时由各自的上层回收。命令留下来的后台进程

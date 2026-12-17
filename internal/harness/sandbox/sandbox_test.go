@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -139,20 +140,18 @@ func TestLocalWorkspaceClosed(t *testing.T) {
 	}
 }
 
-func TestWithTokenAndScrub(t *testing.T) {
-	u, err := withToken("https://github.com/o/r.git", "secret")
-	if err != nil {
-		t.Fatalf("withToken: %v", err)
-	}
-	if u != "https://oauth2:secret@github.com/o/r.git" {
-		t.Errorf("带凭据的地址不对: %s", u)
-	}
-	if _, err := withToken("git@github.com:o/r.git", "secret"); err == nil {
-		t.Errorf("非 HTTP 地址带凭据应报错")
-	}
+func TestScrubToken(t *testing.T) {
 	scrubbed := scrubToken(errors.New("failed to clone https://oauth2:secret@github.com/o/r.git"), "secret")
 	if strings.Contains(scrubbed.Error(), "secret") {
 		t.Errorf("错误信息里不应残留凭据: %v", scrubbed)
+	}
+	// extraheader 的 base64 形态也要被换掉。
+	header := base64.StdEncoding.EncodeToString([]byte("oauth2:secret"))
+	if got := scrubTokenString("usage: "+header, "secret"); strings.Contains(got, header) {
+		t.Errorf("错误信息里不应残留凭据的编码形态: %v", got)
+	}
+	if got := scrubTokenString("plain message", ""); got != "plain message" {
+		t.Errorf("没有凭据时文本应原样返回: %v", got)
 	}
 }
 

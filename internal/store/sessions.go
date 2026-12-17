@@ -84,6 +84,8 @@ func (s *Store) followUp(prev Task, prevBatch Batch, in TaskInput) (Batch, Task,
 		ID: id, SessionID: prev.SessionID, TenantID: prev.TenantID, BatchID: b.ID, IdempotencyKey: in.IdempotencyKey,
 		RepoURL: prev.RepoURL, BaseBranch: prev.BaseBranch, Instruction: instruction,
 		Status: StatusQueued, MaxRuntimeSeconds: b.MaxRuntimeSeconds, Model: b.Model,
+		// 接续任务的交付默认沿用：调用方没给（nil）时按默认开启处理。
+		Deliver:   in.Deliver == nil || *in.Deliver,
 		CreatedAt: b.CreatedAt, UpdatedAt: b.CreatedAt,
 	}, nil
 }

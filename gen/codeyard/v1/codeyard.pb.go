@@ -218,7 +218,9 @@ type SubmitTaskInput struct {
 	RepoUrl        string `protobuf:"bytes,2,opt,name=repo_url,json=repoUrl,proto3" json:"repo_url,omitempty"`
 	BaseBranch     string `protobuf:"bytes,3,opt,name=base_branch,json=baseBranch,proto3" json:"base_branch,omitempty"`
 	// 为空时使用批次共用的指令。
-	Instruction   string `protobuf:"bytes,4,opt,name=instruction,proto3" json:"instruction,omitempty"`
+	Instruction string `protobuf:"bytes,4,opt,name=instruction,proto3" json:"instruction,omitempty"`
+	// 是否在任务成功结束后交付（推送交付分支并创建合并请求）。省略时为交付。
+	Deliver       *bool `protobuf:"varint,5,opt,name=deliver,proto3,oneof" json:"deliver,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -279,6 +281,13 @@ func (x *SubmitTaskInput) GetInstruction() string {
 		return x.Instruction
 	}
 	return ""
+}
+
+func (x *SubmitTaskInput) GetDeliver() bool {
+	if x != nil && x.Deliver != nil {
+		return *x.Deliver
+	}
+	return false
 }
 
 type SubmitTasksRequest struct {
@@ -1314,13 +1323,16 @@ const file_codeyard_v1_codeyard_proto_rawDesc = "" +
 	"\rsandbox_image\x18\x03 \x01(\tR\fsandboxImage\x12.\n" +
 	"\x13max_runtime_seconds\x18\x04 \x01(\x05R\x11maxRuntimeSeconds\x12,\n" +
 	"\x0fallow_subagents\x18\x05 \x01(\bH\x00R\x0eallowSubagents\x88\x01\x01B\x12\n" +
-	"\x10_allow_subagents\"\x98\x01\n" +
+	"\x10_allow_subagents\"\xc3\x01\n" +
 	"\x0fSubmitTaskInput\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x1f\n" +
 	"\vbase_branch\x18\x03 \x01(\tR\n" +
 	"baseBranch\x12 \n" +
-	"\vinstruction\x18\x04 \x01(\tR\vinstruction\"y\n" +
+	"\vinstruction\x18\x04 \x01(\tR\vinstruction\x12\x1d\n" +
+	"\adeliver\x18\x05 \x01(\bH\x00R\adeliver\x88\x01\x01B\n" +
+	"\n" +
+	"\b_deliver\"y\n" +
 	"\x12SubmitTasksRequest\x12/\n" +
 	"\x05batch\x18\x01 \x01(\v2\x19.codeyard.v1.BatchOptionsR\x05batch\x122\n" +
 	"\x05tasks\x18\x02 \x03(\v2\x1c.codeyard.v1.SubmitTaskInputR\x05tasks\"\x9c\x01\n" +
@@ -1513,6 +1525,7 @@ func file_codeyard_v1_codeyard_proto_init() {
 	file_codeyard_v1_common_proto_init()
 	file_codeyard_v1_events_proto_init()
 	file_codeyard_v1_codeyard_proto_msgTypes[0].OneofWrappers = []any{}
+	file_codeyard_v1_codeyard_proto_msgTypes[1].OneofWrappers = []any{}
 	file_codeyard_v1_codeyard_proto_msgTypes[13].OneofWrappers = []any{
 		(*SendMessageResponse_Task)(nil),
 		(*SendMessageResponse_Message)(nil),

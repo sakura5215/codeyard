@@ -45,6 +45,9 @@ fi
 export SANDBOX_ROOT=./data/workspaces
 export WORKER_ID=demo-worker
 export LOG_LEVEL=warn
+# 合并请求服务用 fake：交付演示不访问 GitHub，只验证平台把分支推到任务的仓库、
+# 结果里带合并请求地址。真实部署配 GIT_TOKEN（走 GitHub）。
+export PR_PROVIDER=fake
 
 mkdir -p data/logs bin
 if [ -z "$E2E_MANAGED" ]; then
@@ -313,6 +316,26 @@ solo_task=$(echo "$solo" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 wait_done "$solo_task" "$key"
 solo_batch=$(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"batch_id":"[^"]*"' | cut -d'"' -f4)
 echo "batch of a task submitted that way: allow_subagents=$(curl -sf ""$BASE_URL"/v1/batches/$solo_batch" -H "Authorization: Bearer $key" | grep -o '"allow_subagents":[a-z]*' | cut -d: -f2), status of its task: $(curl -sf ""$BASE_URL"/v1/tasks/$solo_task" -H "Authorization: Bearer $key" | grep -o '"status":"[a-z_]*"' | head -1 | cut -d'"' -f4)"
+
+echo "== 14. delivery: when a task with a repo finishes, the platform pushes a delivery branch and opens a pull request =="
+# A local bare repository plays the code host: the task clones it, the delivery pushes back to it.
+# The path goes into the JSON body in the form git accepts (on Windows: D:/...).
+origin_dir="$PWD/data/e2e-origin.git"
+origin_url=$(cygpath -m "$origin_dir" 2>/dev/null || echo "$origin_dir")
+rm -rf "$origin_dir" data/e2e-seed data/e2e-verify
+git init -q --bare -b main "$origin_dir"
+git clone -q "$origin_url" data/e2e-seed
+( cd data/e2e-seed && git -c user.name=demo -c user.email=demo@local commit -q --allow-empty -m "base" && git push -q origin main )
+deliver_task=$(curl -sf -X POST "$BASE_URL"/v1/tasks -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d "{\"tasks\":[{\"idempotency_key\":\"$run_id-deliver\",\"repo_url\":\"$origin_url\",\"base_branch\":\"main\",\"instruction\":\"Create hello.py that prints hello from codeyard, then check it.\"}]}" \
+  | sed -E 's/.*"id":"([^"]+)".*/\1/')
+wait_done "$deliver_task" "$key"
+echo "delivery record of the finished task (status, branch, commit, pull request URL):"
+curl -sf ""$BASE_URL"/v1/tasks/$deliver_task" -H "Authorization: Bearer $key" \
+  | grep -o '"deliver":{[^}]*}' || echo "(missing)"
+echo "branches now in the origin repository: $(git -C "$origin_dir" for-each-ref --format='%(refname:short)' refs/heads | tr '\n' ' ')"
+echo "hello.py as delivered (cloned from the delivery branch):"
+git clone -q --branch "codeyard/deliver-$deliver_task" "$origin_dir" data/e2e-verify && cat data/e2e-verify/hello.py || echo "(clone failed)"
 
 if [ -z "$E2E_MANAGED" ]; then
   echo "== message flow (what travelled through Kafka, in arrival order) =="

@@ -9,6 +9,7 @@ import (
 	"github.com/sakura5215/codeyard/internal/autoscaler"
 	"github.com/sakura5215/codeyard/internal/billing"
 	"github.com/sakura5215/codeyard/internal/cache"
+	"github.com/sakura5215/codeyard/internal/deliver"
 	"github.com/sakura5215/codeyard/internal/health"
 	"github.com/sakura5215/codeyard/internal/queue"
 	"github.com/sakura5215/codeyard/internal/store"
@@ -57,6 +58,8 @@ func Worker(ctx context.Context) error {
 		AgentRuntime:        timeDuration("AGENT_RUNTIME_SECONDS", 900),
 		// 运行中的任务多久没有更新就认为执行器失联（默认 90 秒）。评测的恢复场景用它缩短等待。
 		StuckAfter: timeDuration("WORKER_STUCK_AFTER", 90),
+		GitToken:   env("GIT_TOKEN", ""),
+		PR:         prProvider(log),
 	}, st, prod, backend, nil, log)
 	// 共享缓存层（R3 的余额读缓存、R2 的任务状态失效）：REDIS_ADDR 为空时关闭，行为不变。
 	if rc := cache.New(env("REDIS_ADDR", ""), log); rc.Enabled() {
@@ -88,6 +91,24 @@ func Billing(ctx context.Context) error {
 
 func timeDuration(key string, defSeconds int) time.Duration {
 	return time.Duration(envSeconds(key, defSeconds)) * time.Second
+}
+
+// prProvider 按环境变量组装创建合并请求的服务。
+//
+//	GIT_TOKEN            推送交付分支、访问 GitHub API 的凭据；为空时只支持公开仓库，且不创建合并请求
+//	PR_PROVIDER=fake     不访问 GitHub，返回可预测的合并请求地址（演示和本地链路测试用）
+//
+// 没有配置凭据也没有配 fake 时返回 nil：交付只推送分支，合并请求创建失败的原因会记录在任务结果里。
+func prProvider(log *slog.Logger) deliver.Provider {
+	if env("PR_PROVIDER", "") == "fake" {
+		log.Info("合并请求服务使用 fake（不访问 GitHub）")
+		return deliver.NewFake()
+	}
+	if token := env("GIT_TOKEN", ""); token != "" {
+		return deliver.NewGitHub(token)
+	}
+	log.Warn("没有配置 GIT_TOKEN，交付只推送分支，不创建合并请求")
+	return nil
 }
 
 // Autoscaler 启动自动扩缩进程，一直运行到 ctx 被取消。
