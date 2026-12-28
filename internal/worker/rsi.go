@@ -58,6 +58,13 @@ const distillSystemPrompt = `你是一名工程师的复盘助手。你面前是
 // 提炼失败（模型没答好、没过规则门）不影响任务的成功状态：产出记进任务结果与 run_distilled 事件。
 func (w *Worker) distillSkill(ctx context.Context, task store.Task, entries []session.Entry, sink *taskSink) *rsiInfo {
 	out := &rsiInfo{}
+	// 按需复盘的第一道门：零信号任务直接跳过，连反思调用都省。
+	// 整个任务没有一次工具调用（纯问答式"成功"）就没有可提炼的做法——没动手就没经验，
+	// 纯代码判定，零成本。更细的门（前置判重、首次成功、租户预算）见待改进清单。
+	if !hasToolActivity(entries) {
+		out.Status, out.Error = "skipped", "零信号任务：轨迹没有工具调用，不反思"
+		return out
+	}
 	// 反思输入：指令 + 执行轨迹摘要 + 最终说明。轨迹做了截断：中间轮的工具输出只留开头，
 	// 头尾两轮保留得多——先做了什么、最后怎么收尾对提炼最有价值。
 	var b strings.Builder
@@ -100,6 +107,16 @@ func (w *Worker) distillSkill(ctx context.Context, task store.Task, entries []se
 	}
 	out.Status, out.Skill = "distilled", draft.Name
 	return out
+}
+
+// hasToolActivity 判断轨迹里是否发生过工具调用，以有工具结果为准——被审批拒绝的也算动过手。
+func hasToolActivity(entries []session.Entry) bool {
+	for _, e := range entries {
+		if e.Kind == session.KindToolResult {
+			return true
+		}
+	}
+	return false
 }
 
 // readAll 收完一次流式回复的文字。

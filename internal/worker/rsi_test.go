@@ -9,9 +9,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sakura5215/codeyard/internal/harness/session"
 	"github.com/sakura5215/codeyard/internal/llm"
 	"github.com/sakura5215/codeyard/internal/store"
 )
+
+// TestHasToolActivity：零信号门控的纯逻辑——轨迹没有工具结果就不值得反思。
+func TestHasToolActivity(t *testing.T) {
+	if hasToolActivity(nil) {
+		t.Fatalf("空轨迹不应有工具活动")
+	}
+	entries := []session.Entry{
+		{Kind: session.KindUserMessage, Payload: json.RawMessage(`{}`)},
+		{Kind: session.KindAssistantMessage, Payload: json.RawMessage(`{}`)},
+	}
+	if hasToolActivity(entries) {
+		t.Fatalf("纯问答轨迹不应有工具活动")
+	}
+	entries = append(entries, session.Entry{Kind: session.KindToolResult, Payload: json.RawMessage(`{}`)})
+	if !hasToolActivity(entries) {
+		t.Fatalf("有工具结果的轨迹应有工具活动")
+	}
+}
 
 // 本文件测试 RSI 沉淀与复用两条链（记忆+技能层），需要真实的 MySQL 和 Kafka（见 testEnv），否则跳过：
 //

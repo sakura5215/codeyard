@@ -518,8 +518,17 @@ func (w *Worker) execute(ctx context.Context, task store.Task) store.FinishParam
 		}
 		// RSI 沉淀链：成功后由独立反思调用把解法提炼成技能草稿（candidate）。
 		// 同样是附加动作，失败不影响任务的成功状态。
+		// 反思必须读"本次执行后"的会话日志：开跑前的 entries 快照只用于断点续跑判定，不含本次执行。
+		// （修复：此前把开跑前快照传给反思，全新任务的反思输入一直是空轨迹——
+		// 零信号门控上线后立即暴露，fake 模型无视输入照脚本回草稿所以老测试没抓到。）
 		if task.RSI {
-			result.RSI = w.distillSkill(ctx, task, entries, sink)
+			runEntries, readErr := sess.Entries()
+			if readErr != nil {
+				w.log.WarnContext(ctx, "读取会话日志失败，技能提炼跳过", "task", task.ID, "err", readErr)
+				result.RSI = &rsiInfo{Status: "failed", Error: readErr.Error()}
+			} else {
+				result.RSI = w.distillSkill(ctx, task, runEntries, sink)
+			}
 			w.emitDistilled(ctx, sink, string(task.ID), result.RSI)
 		}
 	case loop.StatusCancelled:
